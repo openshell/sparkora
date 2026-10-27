@@ -84,12 +84,15 @@ class CarSyncSchedulerStaleTest {
     }
 
     @Test
-    void 运行时开关关闭_不触碰任务服务() {
+    void 运行时开关关闭_不触碰任务服务_仅做每日覆盖自检() {
         when(settingService.get()).thenReturn(setting(false, "0 * * * * ?"));
+        when(modelService.catalog()).thenReturn(List.of(Map.of("id", "1001")));
+        when(modelService.knownGoodsIds()).thenReturn(java.util.Set.of("1001"));
 
         scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 0, 5));
 
         verifyNoInteractions(jobService);
-        verifyNoInteractions(modelService);
+        verify(modelService).catalog();
+        verify(modelService).knownGoodsIds();
     }
 }

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端分层/任务体系/状态机写权约定"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端组件与 API 封装约定"}

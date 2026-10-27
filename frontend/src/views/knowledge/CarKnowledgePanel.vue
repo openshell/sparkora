@@ -38,6 +38,11 @@
         <el-button :loading="loading" @click="load">
           <el-icon class="btn-icon"><Refresh /></el-icon>刷新
         </el-button>
+        <!-- 10-27 目录覆盖：官网有、库内无的车型提示，点击打开同步抽屉补缺（接口失败静默隐藏） -->
+        <el-button v-if="coverage && coverage.missingCount > 0" type="warning" plain
+          class="coverage-badge" @click="drawerVisible = true">
+          <el-icon class="btn-icon"><WarningFilled /></el-icon>官网未入库 {{ coverage.missingCount }} 款
+        </el-button>
         <el-button v-if="user.isEditorOrAbove" type="primary" @click="drawerVisible = true">
           <el-icon class="btn-icon"><Refresh /></el-icon>同步车型
         </el-button>
@@ -170,7 +175,8 @@
       </template>
     </template>
 
-    <CarCatalogDrawer v-model="drawerVisible" :synced-ids="syncedGoodsIds" :busy="jobBusy" @created="onJobCreated" />
+    <CarCatalogDrawer v-model="drawerVisible" :synced-ids="syncedGoodsIds" :busy="jobBusy"
+      :can-write="user.isEditorOrAbove" @created="onJobCreated" />
     <CarJobHistoryDrawer v-model="historyVisible" />
 
     <!-- 质量：全库向量对账（三角色只读，数据来自 GET /car/models/vector-stats） -->
@@ -225,6 +231,7 @@ const route = useRoute()
 const loading = ref(false)
 const error = ref('')
 const rows = ref([])
+const coverage = ref(null)
 
 // 筛选状态随 URL 持久化（10-25 R2）：kw/net/status/sort，非法值白名单兜底
 const STATUS_VALUES = ['SUCCESS', 'FAILED', 'SYNCING', 'PENDING', 'REVIEW', 'PARTIAL', 'EMPTY', 'NONE']
@@ -350,9 +357,20 @@ watch(() => route.query, () => {
   sortKey.value = ext.sort
 })
 
+// 目录覆盖统计独立拉取：失败静默置空（徽标隐藏），绝不阻断车型列表
+const loadCoverage = async () => {
+  try {
+    const res = await carApi.coverage()
+    coverage.value = res.code === 0 ? (res.data || null) : null
+  } catch {
+    coverage.value = null
+  }
+}
+
 const load = async () => {
   loading.value = true
   error.value = ''
+  loadCoverage()
   try {
     const res = await carApi.list()
     if (res.code === 0) rows.value = res.data || []

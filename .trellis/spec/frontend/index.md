@@ -629,3 +629,13 @@ await bydApi.createJob(projectId, {
 ### Convention: 同步历史与创建时间展示（10-24-car-history-created-at）
 
 同步历史统一用 `CarJobHistoryDrawer` + `carApi.listJobs()`，前端截取最近 50 条；任务明细复用 `CarJobPanel`，不新增第二套状态文案。官网 `goodsInfo.createdAt` 字段统一显示为「创建时间」，禁止写成「发布时间/上市时间」；空值不渲染。
+
+### Convention: 把难懂的存储表达式包装成「可读计划」，双向转换放 `src/utils/`（10-27-car-catalog-coverage）
+
+后端以 `sparkora_setting.car_sync_cron` 存 Quartz 表达式是既有契约，但页面不得要求用户读写 cron。做法：
+
+- 页面状态用语义对象 `{freq:'daily'|'weekly'|'hourly', time:'HH:mm', weekday:0-6(0=周一)}`，保存时由 `planToCron(plan)` 派生存储值，回显时 `cronToPlan(cron)` 反解；存储字段对页面只读。
+- 转换函数是**纯函数**，独立放 `src/utils/<domain>Schedule.js`，不依赖 Vue，便于用 `node --input-type=module` 直接断言。
+- 只反解 UI 自己能生成的常见形态；无法识别的历史值**不得展示原始表达式**，回退到默认计划 + `unparsed:true` + 明确提示「原为自定义计划，保存后按所选计划执行」（不静默篡改，也不暴露 cron）。
+- 保存前给出可读预览（`describePlan` → 「每天 03:00 执行」），开关开启时校验计划完整，后端 `CronExpression.parse` 仍作最后防线。
+- 先例：`frontend/src/utils/carSyncSchedule.js` + `views/SettingsView.vue`；后端/schema 零改动。

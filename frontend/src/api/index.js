@@ -104,6 +104,9 @@ export const carApi = {
   detail: (id, versionId) => http.get(`/car/models/${id}`, { params: versionId ? { versionId } : {} }),
   // 官网车型目录（供同步页手动选择）
   catalog: () => http.get('/car/catalog'),
+  // 官网目录覆盖率（10-27:只读差集，{catalogCount,modelCount,missingCount,missing[]}）
+  // 失败由调用方静默降级（徽标隐藏），关掉全局 toast 避免「静默」变成红色英文框架串
+  coverage: () => http.get('/car/catalog/coverage', { timeout: 30000, skipGlobalErrorToast: true }),
   // 创建同步任务：body={goodsIds:[...]}，异步执行，返回 {jobId}
   createJob: (goodsIds) => http.post('/car/sync/jobs', { goodsIds }),
   // 创建「图片补入库」任务（10-15-car-image-backfill R1 存量回填）：默认覆盖全部库存车型；

@@ -11,6 +11,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -49,13 +50,31 @@ class CarSyncSchedulerTickTest {
     }
 
     @Test
-    void 开关关闭_早退_不触碰任务与车型服务() {
+    void 开关关闭_每日首次tick审计一次_同日不重复不触碰任务服务() {
         when(settingService.get()).thenReturn(setting(false, "0 0 3 * * ?"));
+        when(modelService.catalog()).thenReturn(List.of(Map.of("id", "156"), Map.of("id", "165")));
+        when(modelService.knownGoodsIds()).thenReturn(Set.of("156"));
 
         scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 0, 5));
-        scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 1, 5));   // 即使跨分钟也保持早退
+        scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 1, 5));   // 同日第二次 tick:不再审计
+        verify(modelService, org.mockito.Mockito.times(1)).catalog();
+        verifyNoInteractions(jobService);
 
-        verifyNoInteractions(jobService, modelService);
+        scheduler.tick(LocalDateTime.of(2026, 10, 16, 0, 0, 5));    // 次日首次 tick:再审计一次
+        verify(modelService, org.mockito.Mockito.times(2)).catalog();
+        verifyNoInteractions(jobService);
+    }
+
+    @Test
+    void 开关关闭_审计异常只记WARN_不抛错且同日不重复() {
+        when(settingService.get()).thenReturn(setting(false, "0 0 3 * * ?"));
+        when(modelService.catalog()).thenThrow(new RuntimeException("目录不可用"));
+
+        scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 0, 5));
+        scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 1, 5));
+
+        verify(modelService, org.mockito.Mockito.times(1)).catalog();
+        verifyNoInteractions(jobService);
     }
 
     @Test
@@ -72,6 +91,7 @@ class CarSyncSchedulerTickTest {
     void 到点_按官网目录创建INCREMENTAL任务() {
         when(settingService.get()).thenReturn(setting(true, "0 * * * * ?"));   // 每分钟
         when(modelService.catalog()).thenReturn(List.of(Map.of("id", "156"), Map.of("id", "10051")));
+        when(modelService.knownGoodsIds()).thenReturn(Set.of("156"));
         when(jobService.createJob(anyList(), eq("INCREMENTAL"))).thenReturn(7L);
 
         scheduler.tick(LocalDateTime.of(2026, 10, 15, 10, 0, 5));   // 装载:nextRunAt = 10:01:00
@@ -79,6 +99,7 @@ class CarSyncSchedulerTickTest {
 
         verify(jobService).markStaleRunningAsFailed();
         verify(jobService).hasFreshRunning();
+        verify(modelService, org.mockito.Mockito.times(1)).catalog();   // 目录只拉一次
         verify(jobService).createJob(eq(List.of("156", "10051")), eq("INCREMENTAL"));
     }
 

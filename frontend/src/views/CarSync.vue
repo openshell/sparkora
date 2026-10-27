@@ -37,6 +37,11 @@
             <el-button v-if="user.isEditorOrAbove" :loading="backfilling" :disabled="jobBusy" @click="onBackfill">
               <el-icon class="btn-icon"><Picture /></el-icon>图片补入库
             </el-button>
+            <!-- 10-27 一键补缺：官网有、库内无的车型（>100 时提示分批，不静默截断） -->
+            <el-button v-if="user.isEditorOrAbove" type="warning" plain :loading="syncingAll"
+              :disabled="!missingIds.length || jobBusy || creating" @click="onSyncAllMissing">
+              <el-icon class="btn-icon"><Refresh /></el-icon>同步全部未入库 ({{ missingIds.length }})
+            </el-button>
             <el-button v-if="user.isEditorOrAbove" type="primary" :loading="creating"
               :disabled="!selected.length || jobBusy" @click="onSync">
               <el-icon class="btn-icon"><Refresh /></el-icon>同步选中
@@ -53,7 +58,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { carApi } from '../api'
 import { useUserStore } from '../store/user'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -72,6 +77,17 @@ const selected = ref([])
 const historyVisible = ref(false)
 const creating = ref(false)
 const backfilling = ref(false)
+const syncingAll = ref(false)
+/** 与后端 CarSyncJobService.MAX_BATCH 同口径。 */
+const MAX_BATCH = 100
+
+// 官网目录 − 库内 goodsId（String 归一，避免数字/字符串 id 误判）
+const missingIds = computed(() => {
+  const synced = new Set([...syncedIds.value].map(String))
+  return (catalog.value || [])
+    .filter(c => c && c.id != null && !synced.has(String(c.id)))
+    .map(c => String(c.id))
+})
 
 const { job, jobId, jobBusy, retrying, cancelling, cancelCurrent, startPoll, stopPoll, beginStart, cancelStart, recoverLatest, retryCurrent } = useCarSyncJob()
 
@@ -112,6 +128,40 @@ const onSync = async () => {
   } finally {
     creating.value = false
   }
+}
+
+// 同步全部未入库：复用 SELECTED 任务；超单次上限时明确提示分批并中止
+const onSyncAllMissing = () => {
+  if (jobBusy.value) { ElMessage.warning('已有同步任务在运行，请等待完成后再发起'); return }
+  if (syncingAll.value || creating.value) return
+  const ids = missingIds.value
+  if (!ids.length) { ElMessage.warning('没有未入库车型'); return }
+  if (ids.length > MAX_BATCH) {
+    ElMessage.warning(`未入库 ${ids.length} 款，超过单次上限 ${MAX_BATCH} 款，请按网络/关键词筛选后分批同步`)
+    return
+  }
+  ElMessageBox.confirm(
+    `将同步官网有、库内无的 ${ids.length} 款车型：创建选中同步任务，完成后这些车型全部入库。确认执行？`,
+    '同步全部未入库', { type: 'info', confirmButtonText: '开始同步', cancelButtonText: '取消' }
+  ).then(async () => {
+    if (!beginStart()) return
+    syncingAll.value = true
+    try {
+      const res = await carApi.createJob(ids)
+      if (res.code === 0 && res.data?.jobId) {
+        job.value = null
+        startPoll(res.data.jobId, { onFinished: load })
+      } else {
+        cancelStart()
+        ElMessage.error(res.msg || '创建任务失败')
+      }
+    } catch (e) {
+      cancelStart()
+      ElMessage.error(e?.response?.data?.msg || '创建任务失败，请稍后重试')
+    } finally {
+      syncingAll.value = false
+    }
+  }).catch(() => {})
 }
 
 // 图片补入库：仅图片域（封面+详情图集）+ 哈希去重，不重跑清洗/向量

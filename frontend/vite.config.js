@@ -45,6 +45,8 @@ export default defineConfig({
       'element-plus/es/components/switch/style/css',
       'element-plus/es/components/table/style/css',
       'element-plus/es/components/table-column/style/css',
+      'element-plus/es/components/time-select/style/css',
+      'element-plus/es/components/scrollbar/style/css',
       'element-plus/es/components/tag/style/css',
       'element-plus/es/components/message/style/css',
       'element-plus/es/components/tooltip/style/css',

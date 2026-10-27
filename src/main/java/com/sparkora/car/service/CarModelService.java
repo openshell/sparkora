@@ -13,6 +13,7 @@ import com.sparkora.car.dto.GoodsAttrListDto;
 import com.sparkora.car.dto.GoodsInfoDto;
 import com.sparkora.car.dto.GoodsParamsDto;
 import com.sparkora.car.dto.CarModelDetailDto;
+import com.sparkora.car.dto.CatalogCoverageDto;
 import com.sparkora.car.dto.CleanStats;
 import com.sparkora.domain.entity.CarChunkEntity;
 import com.sparkora.domain.entity.CarModelEntity;
@@ -40,8 +41,10 @@ import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 车型知识库入库编排服务。
@@ -266,6 +269,60 @@ public class CarModelService {
             out.add(json.convertValue(item, Map.class));
         }
         return out;
+    }
+
+    /**
+     * 官网目录覆盖率(10-27-car-catalog-coverage R1):一次拉目录 + 库内 goodsId 集合求差集。
+     * 只读、零写库;目录不可用时由 {@link BydCmsClient#goodsList()} 抛
+     * {@link SourceUnavailableException},这里不捕获(不返回空差集冒充成功)。
+     */
+    public CatalogCoverageDto coverage() {
+        JsonNode data = client.goodsList();
+        List<CarModelEntity> rows = goodsIdRows();
+        Set<String> known = goodsIdsOf(rows);
+        List<CatalogCoverageDto.MissingItem> missing = new ArrayList<>();
+        for (JsonNode item : data) {
+            String goodsId = textOf(item, "id");
+            // 目录 id 缺失无法作为差集键,跳过明细但仍计入 catalogCount
+            if (goodsId == null || known.contains(goodsId)) continue;
+            missing.add(new CatalogCoverageDto.MissingItem(
+                    goodsId,
+                    textOf(item, "name"),
+                    textOf(item, "salesNetworkName"),
+                    textOf(item, "price"),
+                    textOf(item, "img")));
+        }
+        return new CatalogCoverageDto(data.size(), rows.size(), missing.size(), missing);
+    }
+
+    /** 库内已入库 goodsId 集合(供调度器复用,避免为算差集再拉一次官网目录)。 */
+    public Set<String> knownGoodsIds() {
+        return goodsIdsOf(goodsIdRows());
+    }
+
+    /** 库内车型 goods_id 行(逻辑删除由 MP 全局条件处理)。 */
+    private List<CarModelEntity> goodsIdRows() {
+        List<CarModelEntity> rows = modelMapper.selectList(
+                new QueryWrapper<CarModelEntity>().select("goods_id"));
+        return rows == null ? List.of() : rows;
+    }
+
+    private static Set<String> goodsIdsOf(List<CarModelEntity> rows) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (CarModelEntity row : rows) {
+            String goodsId = row == null || row.getGoodsId() == null ? null : row.getGoodsId().trim();
+            if (goodsId != null && !goodsId.isEmpty()) ids.add(goodsId);
+        }
+        return ids;
+    }
+
+    /** 目录字段转字符串;缺失/null/空白返回 null,不抛错(目录字段本身可能为空)。 */
+    private static String textOf(JsonNode item, String field) {
+        if (item == null) return null;
+        JsonNode node = item.get(field);
+        if (node == null || node.isNull() || node.isMissingNode()) return null;
+        String value = node.asText();
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /** 车型详情(含版本/分组/参数)。 */

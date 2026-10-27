@@ -1,6 +1,7 @@
 package com.sparkora.web.controller;
 
 import com.sparkora.car.dto.CarModelDetailDto;
+import com.sparkora.car.dto.CatalogCoverageDto;
 import com.sparkora.car.service.CarCleanRepairService;
 import com.sparkora.car.service.CarModelService;
 import com.sparkora.car.service.CarRagService;
@@ -51,6 +52,20 @@ public class CarModelController {
     public R<List<Map<String, Object>>> catalog() {
         try {
             return R.ok(service.catalog());
+        } catch (Exception e) {
+            return R.fail(500, com.sparkora.car.client.CarSourceException.classify(e));
+        }
+    }
+
+    /**
+     * 官网目录覆盖率(10-27-car-catalog-coverage R1):只读差集,供知识中心徽标与一键补缺。
+     * 目录不可用与 catalog 同口径转 500,不返回空差集冒充成功。
+     */
+    @GetMapping("/catalog/coverage")
+    @PreAuthorize("hasAnyRole('ADMIN','EDITOR','VIEWER')")
+    public R<CatalogCoverageDto> coverage() {
+        try {
+            return R.ok(service.coverage());
         } catch (Exception e) {
             return R.fail(500, com.sparkora.car.client.CarSourceException.classify(e));
         }

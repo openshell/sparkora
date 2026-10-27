@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "检查后端实现是否符合层间约定"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "检查前端实现是否符合组件约定"}

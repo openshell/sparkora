@@ -43,13 +43,15 @@ const props = defineProps({
   /** 已入库 goodsId 集合（Set 或数组，兼容两种传入）。 */
   syncedIds: { type: [Set, Array], default: () => [] },
   /** 已选 goodsId / catalog id 数组。 */
-  modelValue: { type: Array, default: () => [] }
+  modelValue: { type: Array, default: () => [] },
+  /** 初始入库状态筛选(all/not/synced;默认 all,同步抽屉传 not 降低漏选)。 */
+  initialStatus: { type: String, default: 'all' }
 })
 
 const emit = defineEmits(['update:modelValue'])
 
 const keyword = ref('')
-const statusFilter = ref('all')
+const statusFilter = ref(['all', 'not', 'synced'].includes(props.initialStatus) ? props.initialStatus : 'all')
 
 const selected = computed(() => props.modelValue || [])
 

@@ -71,14 +71,30 @@
 
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-name">同步频率（Quartz cron）</div>
+              <div class="setting-name">执行计划</div>
               <div class="setting-desc">
-                Quartz cron 表达式（北京时间），保存后下一周期生效，无需重启；示例 0 0 3 * * ? = 每天 03:00。
+                到点自动创建车型增量任务（北京时间），保存后下一周期生效，无需重启；
                 增量任务仅对有变化 / 新增 / 未回填的车型执行全量同步，其余跳过。
               </div>
             </div>
-            <el-input v-model="form.carSyncCron" :disabled="!canEdit" class="cron-input" placeholder="0 0 3 * * ?" />
+            <div class="schedule-controls">
+              <el-select v-model="plan.freq" :disabled="!canEdit" style="width: 110px" @change="plan.unparsed = false">
+                <el-option label="每天" value="daily" />
+                <el-option label="每周" value="weekly" />
+                <el-option label="每小时" value="hourly" />
+              </el-select>
+              <el-time-select v-if="plan.freq !== 'hourly'" v-model="plan.time" :disabled="!canEdit"
+                start="00:00" end="23:45" step="00:15" placeholder="时间" style="width: 130px"
+                @change="plan.unparsed = false" />
+              <el-select v-if="plan.freq === 'weekly'" v-model="plan.weekday" :disabled="!canEdit"
+                style="width: 110px" @change="plan.unparsed = false">
+                <el-option v-for="(label, i) in WEEKDAY_LABELS" :key="label" :label="label" :value="i" />
+              </el-select>
+              <el-tag type="info" effect="plain">{{ describePlan(plan) }}</el-tag>
+            </div>
           </div>
+          <el-alert v-if="plan.unparsed" type="warning" :closable="false" show-icon
+            title="原为自定义计划，保存后按所选计划执行" />
 
           <div class="actions" v-if="canEdit">
             <el-button type="primary" :loading="saving" @click="onSave">保存设置</el-button>
@@ -97,6 +113,7 @@ import { onMounted, reactive, ref, computed } from 'vue'
 import { settingApi } from '../api'
 import { useUserStore } from '../store/user'
 import { ElMessage } from 'element-plus'
+import { cronToPlan, planToCron, describePlan, WEEKDAY_LABELS } from '../utils/carSyncSchedule'
 
 const user = useUserStore()
 const canEdit = computed(() => user.isAdmin)
@@ -110,9 +127,11 @@ const form = reactive({
   kbEnabled: false,
   webSearchEnabled: true,
   webProviderOrder: 'TAVILY,SEARXNG',
-  carSyncEnabled: false,
-  carSyncCron: DEFAULT_CAR_CRON
+  carSyncEnabled: false
 })
+// 执行计划（结构化）为唯一前端真源；carSyncCron 仅保存时派生，页面不展示底层表达式
+const plan = reactive({ ...cronToPlan(DEFAULT_CAR_CRON) })
+const carSyncCron = computed(() => planToCron(plan))
 
 onMounted(async () => {
   try {
@@ -122,18 +141,18 @@ onMounted(async () => {
       form.webSearchEnabled = !!res.data.webSearchEnabled
       // 兼容历史行:webProviderOrder 为空时保持默认 Tavily 优先
       form.webProviderOrder = res.data.webProviderOrder || 'TAVILY,SEARXNG'
-      // 兼容历史行:carSync* 为空时回默认(后端运行时设置兜底口径一致;cron 保存时空串后端按默认处理)
+      // 兼容历史行:carSync* 为空时回默认;常见表达式反解为结构化控件,非常见由 alert 提示覆盖
       form.carSyncEnabled = !!res.data.carSyncEnabled
-      form.carSyncCron = res.data.carSyncCron || DEFAULT_CAR_CRON
+      Object.assign(plan, cronToPlan(res.data.carSyncCron || DEFAULT_CAR_CRON))
       updatedAt.value = res.data.updatedAt ? String(res.data.updatedAt).replace('T', ' ').slice(0, 19) : ''
     }
   } catch { /* 拦截器统一提示 */ } finally { loading.value = false }
 })
 
 const onSave = async () => {
-  // 开关开着时 cron 必填(空串会让后端回到默认值,与用户意图不符)
-  if (form.carSyncEnabled && !(form.carSyncCron || '').trim()) {
-    ElMessage.error('定时增量同步已开启，请填写同步频率 cron 表达式')
+  // 开关开着时执行计划必须完整（每小时无需时间；每天/每周必须选时间）
+  if (form.carSyncEnabled && plan.freq !== 'hourly' && !plan.time) {
+    ElMessage.error('定时增量同步已开启，请选择执行时间')
     return
   }
   saving.value = true
@@ -142,13 +161,14 @@ const onSave = async () => {
       kbEnabled: form.kbEnabled,
       webSearchEnabled: form.webSearchEnabled,
       webProviderOrder: form.webProviderOrder,
-      // 车型库同步字段随保存一并上送(读出的值原样带上再覆写目标字段,保证开关状态不丢);
-      // cron 非法由后端 CronExpression.parse 兜底 → R.fail(400,中文),此处直接展示
+      // 车型库同步字段随保存一并上送;执行计划在此转为存储用表达式,
+      // 非法值仍由后端 CronExpression.parse 兜底 → R.fail(400,中文)
       carSyncEnabled: form.carSyncEnabled,
-      carSyncCron: (form.carSyncCron || '').trim() || undefined
+      carSyncCron: carSyncCron.value
     })
     if (res.code === 0 && res.data) {
       updatedAt.value = res.data.updatedAt ? String(res.data.updatedAt).replace('T', ' ').slice(0, 19) : ''
+      Object.assign(plan, cronToPlan(res.data.carSyncCron || carSyncCron.value))
       ElMessage.success('设置已保存')
     } else {
       ElMessage.error(res.msg || '保存失败')
@@ -179,7 +199,7 @@ h2 { margin: 0 0 4px; }
 }
 .setting-name { font-weight: 600; margin-bottom: 4px; }
 .setting-desc { font-size: 13px; color: var(--muted, #909399); line-height: 1.6; }
-.cron-input { width: 240px; }
+.schedule-controls { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .section-divider { margin-top: 20px; border-top: 1px solid var(--line); }
 .section-head { padding-top: 16px; }
 .section-head h3 { margin: 0 0 4px; font-size: 16px; }
