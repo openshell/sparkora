@@ -2,6 +2,8 @@
 
 > 回链：[系统说明总览](../README.md)
 
+> 范围：本文只描述**公众号**（`gzh`）的 wenyan 排版预览。王朝小程序（`byd_miniapp`）不使用 wenyan，编辑步右侧的草稿消息流预览走 `BydDynastyPlainTextRenderer` 同源编译，见 [channel.md](channel.md) §2/§3.2。
+
 职责：把当前版本正文渲染为公众号排版 HTML，并维护项目级预览样式（主题/高亮/Mac/脚注）。
 
 > 2026-08-30 定稿，方案 A：预览与发布同核算子和图片通道，**preview HTML = 发布排版真值**。

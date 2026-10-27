@@ -241,11 +241,91 @@ ClubTag pair = resolveClubTag(req); // fixed config + legacy compatibility
 payload.put("clubId", pair == null ? null : pair.clubId());
 payload.put("clubTitle", pair == null ? null : pair.clubTitle());
 ```
+## 8.2 Scenario: 编辑步草稿预览（同源只读）
+
+### 1. Scope / Trigger
+
+修改预览接口、`BydDraftPreview.vue`、暂存媒体内容读取，或任何「让作者在推送前看到草稿样子」的 UI 时触发。10-27-byd-draft-preview 起生效。
+
+### 2. Signatures
+
+```text
+POST /api/projects/{projectId}/byd-dynasty/preview
+Body: { "title"?: string, "contentMd"?: string }
+Response: R<{ title: string, blocks: PreviewBlock[] }>
+
+PreviewBlock =
+  { "type": "text",  "text": string }
+  { "type": "image", "mediaId": string }   // sparkora-byd-media:<mediaId>
+  { "type": "image", "url": string }       // 历史 http(s) 图片
+  { "type": "video", "mediaId": string }   // sparkora-byd-video:<mediaId>
+
+GET /api/projects/{projectId}/byd-dynasty/media/{mediaId}/content
+Response: 200 二进制（记录的 MIME + Content-Disposition: inline）
+          400 来源/渠道不合法；404 媒体不存在或跨项目；409 未 READY / 文件缺失
+```
+
+### 3. Contracts
+
+- 预览必须直接调用 `BydDynastyPlainTextRenderer.compile/renderInline`；禁止前端复制 Markdown 清洗规则，禁止前端二次解析。
+- 三角色（ADMIN/EDITOR/VIEWER）可读；项目必须 `channel == byd_miniapp`，`gzh` 中文 400。
+- **只读零副作用**：不写项目/版本/媒体/任务表，不调用 `extendLifetimeForJob`，不创建 job，不改状态机。
+- 预览不调用 `mediaService.requireReadyForPush`：PENDING/缺失媒体仍返回 blocks，非 READY 只由前端叠加占位，不阻断编辑。
+- 空白标题 → `无标题`；空正文 → `blocks=[]`（前端显示空态）。
+- 暂存图片内容接口只允许当前项目 `source_kind=STAGED` + `storage_state=READY`；`source_kind=URL` 的图库媒体由前端直接使用其公网 `url`，不走内容接口。
+- 内容接口是 `R<T>` / HTTP 200 约定的**二进制例外**，必须带 JWT；前端用 axios `responseType:'blob'` 取图并生成 object URL，不能写 `<img src="/api/...">`（img 不带 Authorization）。
+- 不得新增静态资源映射暴露 `BYD_MEDIA_STORAGE_DIR`；路径解析必须 `normalize` + 根目录校验。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+| --- | --- |
+| `channel != byd_miniapp` | 预览/内容接口中文 400 |
+| 正文含 `sparkora-img:` | 预览 `R.fail(400)` 中文，提示重新插入 BYD 媒体 |
+| 媒体 token 损坏 / 地址不受支持 | 预览 `R.fail(400)` 中文 |
+| 空标题 | 返回 `无标题` |
+| 空正文 | 返回空 blocks（HTTP 200 + code 0） |
+| 媒体 PENDING / 缺失 / 过期 | 预览仍成功，前端显示中文占位 |
+| 内容接口媒体为 URL 来源 | 400（前端本就不应调用） |
+| 内容接口媒体跨项目 / 不存在 | 404 |
+| 内容接口媒体未 READY 或文件缺失 | 409 |
+| 内容文件路径越出媒体根目录 | 拒绝，不读取 |
+
+### 5. Good/Base/Bad Cases
+
+- Good：编辑步右侧按正文顺序显示「文本气泡 → 图片缩略图 → 文本气泡 → 视频卡片」，标题已去除 Markdown 标记。
+- Base：正文含 1 个 PENDING 图片时，预览显示「准备中」占位，其余消息正常；推送门禁仍拦截。
+- Bad：前端自己用正则解析 Markdown 拼预览，或直接用 `<img src="/api/projects/.../content">` 绕开鉴权头导致 401。
+
+### 6. Tests Required
+
+- `BydDynastyPreviewServiceTest`：blocks 顺序/字段映射、标题清洗与 `无标题`、空正文、`gzh` 400、`sparkora-img:` / 损坏 token 中文异常、无写依赖。
+- `BydDynastyMediaServiceTest`：`downloadForPreview` READY 暂存成功、非 READY / URL 来源 / 跨项目 / 文件缺失拒绝、`gzh` 400。
+- 前端 `npm run build`：预览组件不使用 `v-html`，blob 请求只在 READY 时发起，视频不下载字节。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```js
+// 前端自己解析 Markdown 预览（必然与推送走样）
+const blocks = markdown.split(/\n\n/).map((t) => ({ type: 'text', text: t }))
+```
+
+#### Correct
+
+```js
+const res = await bydApi.preview(projectId, { title: title.value, contentMd: contentMd.value })
+if (res.code !== 0) throw new Error(res.msg)
+previewBlocks.value = res.data.blocks // 后端 renderer 的真值
+```
+
 ## 9. Tests Required
 
 - `BydDynastyPlainTextRendererTest`：text/image/video 顺序、BYD token、legacy URL、`sparkora-img:` 拒绝、HTML/表格/链接清洗。
 - `BydDynastyPushServiceTest`：payload v2、媒体映射、无封面、视频上限、跨项目/过期/类型错误、`gzh` 400。
-- `BydDynastyMediaServiceTest`：流式上传、原子 rename、大小/类型限制、图库注册、清理、任务范围下载鉴权。
+- `BydDynastyPreviewServiceTest`：预览 blocks 与推送同源、标题清洗、空正文、`gzh`/非法 token 中文 400、零写副作用。
+- `BydDynastyMediaServiceTest`：流式上传、原子 rename、大小/类型限制、图库注册、清理、任务范围下载鉴权、预览内容读取门禁。
 - Agent `pytest`：图片/视频上传字段、sibling、视频三段消息、失败不写 MMKV、写入校验回滚、v1 旧任务兼容。
 - 前端 `npm run build`：`mediaMode` 默认 gzh 不回归，BYD token 解析正确。
 

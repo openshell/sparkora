@@ -69,22 +69,42 @@
         <span class="upload-percent">{{ uploadState.percent }}%</span>
       </div>
 
-      <div class="editor-pane" v-loading="saving">
-        <!-- viewer 只读：MarkdownEditor 无 readonly 模式，改用只读多行框展示 -->
-        <el-input v-if="!editorOrAbove" v-model="contentMd" type="textarea" :rows="22" readonly class="readonly-body" />
-        <MarkdownEditor v-else ref="editorRef" v-model="contentMd" :project-id="projectId" media-mode="byd"
-                        :media-upload-handler="uploadEditorImage" @media-inserted="onEditorMediaInserted"
-                        @media-insert-failed="onEditorMediaInsertFailed" />
-      </div>
+      <div ref="splitRef" class="duo" :class="{ dragging: isSplitDragging }">
+        <div class="pane-left" :style="{ flex: `0 0 ${splitPercent}%` }">
+          <div class="editor-pane" v-loading="saving">
+            <!-- viewer 只读：MarkdownEditor 无 readonly 模式，改用只读多行框展示 -->
+            <el-input v-if="!editorOrAbove" v-model="contentMd" type="textarea" :rows="22" readonly class="readonly-body" />
+            <MarkdownEditor v-else ref="editorRef" v-model="contentMd" :project-id="projectId" media-mode="byd"
+                            :media-upload-handler="uploadEditorImage" @media-inserted="onEditorMediaInserted"
+                            @media-insert-failed="onEditorMediaInsertFailed" />
+          </div>
 
-      <div class="editor-foot" v-if="editorOrAbove">
-        <span class="foot-tip">
-          支持 Markdown、粘贴/选择图片与 MP4 视频。图片和视频先进入 Sparkora BYD 暂存区，最终由本机 Agent 上传比亚迪 CDN；
-          推送前需保证微信电脑端完全退出。
-        </span>
-        <span v-if="saveState === 'dirty'" class="foot-dirty">有未保存修改</span>
+          <div class="editor-foot" v-if="editorOrAbove">
+            <span class="foot-tip">
+              支持 Markdown、粘贴/选择图片与 MP4 视频。图片和视频先进入 Sparkora BYD 暂存区，最终由本机 Agent 上传比亚迪 CDN；
+              推送前需保证微信电脑端完全退出。
+            </span>
+            <span v-if="saveState === 'dirty'" class="foot-dirty">有未保存修改</span>
+          </div>
+          <p v-else class="readonly-tip">viewer 只读；编辑与推送需要 ADMIN/EDITOR 角色。</p>
+        </div>
+
+        <div
+          class="splitter" role="separator" aria-orientation="vertical" tabindex="0"
+          :aria-valuenow="Math.round(splitPercent)" :aria-valuemin="30" :aria-valuemax="75"
+          title="拖拽(或用方向键)调整编辑/预览分栏比例"
+          @pointerdown="onSplitDown" @keydown="onSplitKey"
+        ></div>
+
+        <BydDraftPreview
+          class="pane-right"
+          :project-id="projectId"
+          :title="previewTitle"
+          :blocks="previewBlocks"
+          :media-status="mediaStatus"
+          :loading="previewLoading"
+          :error="previewError" />
       </div>
-      <p v-else class="readonly-tip">viewer 只读；编辑与推送需要 ADMIN/EDITOR 角色。</p>
     </template>
 
     <!-- 配图抽屉：图库 / AI 生图 / 智能建议；BYD 模式不提供封面操作。 -->
@@ -111,9 +131,10 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { WarningFilled, Picture, VideoCamera } from '@element-plus/icons-vue'
-import { imageApi, projectApi, bydMediaApi } from '../../api'
+import { imageApi, projectApi, bydMediaApi, bydApi } from '../../api'
 import MarkdownEditor from '../../components/MarkdownEditor.vue'
 import PreviewImageDrawer from '../../components/preview/PreviewImageDrawer.vue'
+import BydDraftPreview from '../../components/preview/BydDraftPreview.vue'
 import { useUserStore } from '../../store/user'
 import { usePageHeader } from '../../composables/usePageHeader'
 import {
@@ -171,6 +192,132 @@ const mediaStatusError = ref('')
 const uploadState = ref({ active: 0, percent: 0, label: '' })
 const uploadControllers = new Set()
 const uploading = computed(() => uploadState.value.active > 0)
+
+// ==== 草稿预览：后端 renderer 同源编译（400ms 防抖 + 响应序号守卫）====
+const previewTitle = ref('')
+const previewBlocks = ref([])
+const previewLoading = ref(false)
+const previewError = ref('')
+let previewSeq = 0
+let previewTimer = null
+let previewRetryTimer = null
+let previewDisposed = false
+let lastPreviewSignature = null
+
+const previewMessageOf = (error) => {
+  const backendMsg = error?.response?.data?.msg
+  if (backendMsg) return backendMsg
+  // 业务/编译错误由下方显式构造并标记 previewTransient=false，message 已是后端中文原因。
+  if (error?.previewTransient === false && error?.message) return error.message
+  // 传输层错误不得把 axios 英文串透给用户（frontend spec：取消/超时/网络需中文可执行提示）。
+  if (error?.code === 'ECONNABORTED' || /timeout/i.test(error?.message || '')) {
+    return '预览请求超时，请稍后重试'
+  }
+  return '网络异常，暂时无法更新预览'
+}
+const previewSignature = () => `${title.value}\u0000${contentMd.value}`
+
+/** 刷新预览；网络抖动自动重试一次，编译/业务错误不重试，失败保留上一次成功结果。 */
+const refreshPreview = async (attempt = 0) => {
+  if (!projectId.value) return
+  // 新请求会取代尚未触发的防抖/重试，避免同一内容重复请求。
+  clearTimeout(previewTimer)
+  clearTimeout(previewRetryTimer)
+  const seq = ++previewSeq
+  const signature = previewSignature()
+  lastPreviewSignature = signature
+  previewLoading.value = true
+  try {
+    const res = await bydApi.preview(projectId.value, { title: title.value, contentMd: contentMd.value })
+    // 序号或正文已变（等待防抖期间又编辑）：丢弃旧响应，避免覆盖新内容。
+    if (seq !== previewSeq || previewSignature() !== signature) return
+    if (res.code !== 0) {
+      const error = new Error(res.msg || '预览生成失败')
+      error.previewTransient = false
+      throw error
+    }
+    previewTitle.value = res.data?.title || ''
+    previewBlocks.value = res.data?.blocks || []
+    previewError.value = ''
+  } catch (e) {
+    if (seq !== previewSeq || previewSignature() !== signature) return
+    const transient = e?.previewTransient === undefined ? !e?.response : e.previewTransient
+    if (transient && attempt < 1 && !previewDisposed) {
+      clearTimeout(previewRetryTimer)
+      previewRetryTimer = setTimeout(() => {
+        if (!previewDisposed && seq === previewSeq) refreshPreview(attempt + 1)
+      }, 1200)
+      return
+    }
+    previewError.value = previewMessageOf(e)
+    // 本次签名已失败：清掉去重标记，用户回退到同一内容时仍可重新请求。
+    lastPreviewSignature = null
+    // 保留 previewBlocks / previewTitle，避免边打字边闪白
+  } finally {
+    if (seq === previewSeq) previewLoading.value = false
+  }
+}
+
+const schedulePreview = () => {
+  if (!loaded.value) return
+  // 任何标题/正文变更都先取消上一笔防抖，避免旧内容/旧签名定时器稍后触发重复请求。
+  clearTimeout(previewTimer)
+  // loadContent 已立即刷新过同一内容时不再重复请求（watcher 会在赋值后异步触发）。
+  if (previewSignature() === lastPreviewSignature) return
+  previewTimer = setTimeout(refreshPreview, 400)
+}
+
+watch([title, contentMd], () => {
+  if (!loaded.value) return
+  schedulePreview()
+})
+
+// ==== 百分比分栏（30%~75%，localStorage 记忆；不适用 px 侧栏语义的 useSplitPane）====
+const SPLIT_KEY = 'sparkora.byd-editor.split'
+const SPLIT_DEFAULT = 62
+const clampSplit = (percent) => Math.min(75, Math.max(30, percent || SPLIT_DEFAULT))
+const readSplitPercent = () => {
+  try { return Number(localStorage.getItem(SPLIT_KEY)) || SPLIT_DEFAULT }
+  catch (e) { return SPLIT_DEFAULT }
+}
+const splitRef = ref(null)
+const isSplitDragging = ref(false)
+const splitPercent = ref(clampSplit(readSplitPercent()))
+const persistSplitPercent = () => {
+  try { localStorage.setItem(SPLIT_KEY, String(Math.round(splitPercent.value))) }
+  catch (e) { /* localStorage 不可用：仅本次会话生效 */ }
+}
+const onSplitDown = (e) => {
+  if (isSplitDragging.value) return
+  isSplitDragging.value = true
+  window.addEventListener('pointermove', onSplitMove)
+  window.addEventListener('pointerup', onSplitUp)
+  window.addEventListener('pointercancel', onSplitUp)
+  e.preventDefault()
+}
+function onSplitMove(e) {
+  const box = splitRef.value
+  if (!isSplitDragging.value || !box) return
+  const rect = box.getBoundingClientRect()
+  if (!rect.width) return
+  splitPercent.value = clampSplit(((e.clientX - rect.left) / rect.width) * 100)
+}
+function onSplitUp() {
+  if (!isSplitDragging.value) return
+  isSplitDragging.value = false
+  window.removeEventListener('pointermove', onSplitMove)
+  window.removeEventListener('pointerup', onSplitUp)
+  window.removeEventListener('pointercancel', onSplitUp)
+  persistSplitPercent()
+}
+/** 键盘可达：左右方向键微调分栏比例。 */
+const onSplitKey = (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+  e.preventDefault()
+  const step = e.shiftKey ? 10 : 2
+  splitPercent.value = clampSplit(splitPercent.value + (e.key === 'ArrowLeft' ? -step : step))
+  persistSplitPercent()
+}
 
 const dirty = computed(() => contentMd.value !== originalMd.value || title.value !== originalTitle.value)
 const wordCount = computed(() => (contentMd.value || '').replace(/\s/g, '').length)
@@ -370,6 +517,8 @@ const loadContent = async () => {
     editorReady.value = true
     knownMediaIds = new Set(parseBydMediaRefs(contentMd.value).mediaIds)
     refsInitialized = true
+    lastPreviewSignature = null
+    refreshPreview()
     refreshMediaStatus()
     loadSnapshot().catch((e) => console.warn('[sparkora] 小程序配图快照加载失败:', e?.message || e))
   } catch (e) {
@@ -566,6 +715,13 @@ onBeforeUnmount(() => {
   if (header) header.actions = []
   for (const controller of uploadControllers) controller.abort()
   uploadControllers.clear()
+  previewDisposed = true
+  previewSeq += 1
+  clearTimeout(previewTimer)
+  clearTimeout(previewRetryTimer)
+  window.removeEventListener('pointermove', onSplitMove)
+  window.removeEventListener('pointerup', onSplitUp)
+  window.removeEventListener('pointercancel', onSplitUp)
 })
 </script>
 
@@ -575,6 +731,21 @@ onBeforeUnmount(() => {
 .state-error { padding: var(--sp-8) var(--sp-4); }
 .state-title { font-weight: 700; margin: var(--sp-2) 0 var(--sp-1); }
 .state-msg { color: var(--muted); font-size: var(--fs-13); margin-bottom: var(--sp-4); }
+
+/* 编辑/草稿预览双栏：左编辑器 + 右消息流，中间可拖拽分隔条（30%~75%） */
+.duo { display: flex; align-items: stretch; flex: 1; min-height: 360px; }
+.duo.dragging { cursor: col-resize; user-select: none; }
+.pane-left { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; min-height: 0; }
+.pane-right { flex: 1 1 0; min-width: 0; }
+.splitter { position: relative; flex: 0 0 6px; cursor: col-resize; touch-action: none; }
+.splitter::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px;
+  background: var(--line); transition: background .15s ease;
+}
+.splitter:hover::after, .splitter:focus-visible::after { background: var(--brand); }
+@media (prefers-reduced-motion: reduce) {
+  .splitter::after { transition: none; }
+}
 
 .editor-bar { display: flex; align-items: center; gap: var(--sp-3); flex: none; }
 .title-input { max-width: 560px; }

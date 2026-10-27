@@ -320,6 +320,31 @@ public class BydDynastyMediaService {
         return mediaMap(requireProjectMedia(projectId, mediaId));
     }
 
+    /**
+     * 编辑步预览读取暂存图片内容：只读、不续期、不产生任务。
+     *
+     * <p>仅允许当前项目的 READY 暂存文件；图库 URL 来源由前端直接使用公网地址，
+     * 不走本接口。未 READY 或文件缺失抛 {@link IllegalStateException}，控制器映射 409。</p>
+     */
+    public MediaDownload downloadForPreview(Long projectId, String mediaId) {
+        requireBydProject(projectId);
+        BydDynastyMediaEntity row = requireProjectMedia(projectId, mediaId);
+        if (!SOURCE_STAGED.equals(row.getSourceKind())) {
+            throw new IllegalArgumentException("该媒体不是暂存文件，不能通过内容接口读取");
+        }
+        if (!STATE_READY.equals(row.getStorageState())) {
+            throw new IllegalStateException("媒体尚未准备完成");
+        }
+        Path file = resolveStoredPath(row);
+        if (!Files.isRegularFile(file)) throw new IllegalStateException("媒体文件不存在");
+        try {
+            return new MediaDownload(new FileSystemResource(file), row.getFileName(),
+                    row.getMimeType(), Files.size(file));
+        } catch (IOException ex) {
+            throw new IllegalStateException("读取媒体文件失败", ex);
+        }
+    }
+
     /** 用户删除占位后尽力清理；正在被活动任务引用的媒体拒绝删除。 */
     @Transactional
     public void delete(Long projectId, String mediaId) {
@@ -600,7 +625,7 @@ public class BydDynastyMediaService {
         BydDynastyMediaEntity row = mediaMapper.selectOne(new QueryWrapper<BydDynastyMediaEntity>()
                 .eq("project_id", projectId).eq("media_id", id)
                 .last(forUpdate ? "LIMIT 1 FOR UPDATE" : "LIMIT 1"));
-        if (row == null) throw new IllegalArgumentException("媒体不存在或不属于当前项目");
+        if (row == null) throw new MediaNotFoundException("媒体不存在或不属于当前项目");
         return row;
     }
 
@@ -757,5 +782,17 @@ public class BydDynastyMediaService {
 
     /** 成功下载响应所需的受控资源描述。 */
     public record MediaDownload(Resource resource, String fileName, String mimeType, long byteSize) {
+    }
+
+    /**
+     * 媒体不存在或不属于当前项目。
+     *
+     * <p>继承 {@link IllegalArgumentException} 保持既有 JSON 接口的 400 语义；只有二进制内容接口
+     * 会单独捕获它映射 404，避免向调用方泄露其他项目的媒体是否存在。</p>
+     */
+    public static class MediaNotFoundException extends IllegalArgumentException {
+        public MediaNotFoundException(String message) {
+            super(message);
+        }
     }
 }

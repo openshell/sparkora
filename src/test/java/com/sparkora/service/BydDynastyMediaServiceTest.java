@@ -330,6 +330,59 @@ class BydDynastyMediaServiceTest {
     }
 
     @Test
+    void 预览内容接口返回当前项目的READY暂存文件() throws Exception {
+        Path file = tempDir.resolve("1/preview.jpg");
+        Files.createDirectories(file.getParent());
+        Files.write(file, jpegBytes());
+        BydDynastyMediaEntity row = readyStaged("preview1", BydDynastyMediaService.TYPE_IMAGE);
+        row.setStoragePath("1/preview.jpg");
+        row.setFileName("预览图.jpg");
+        row.setMimeType("image/jpeg");
+        when(mediaMapper.selectOne(any())).thenReturn(row);
+
+        BydDynastyMediaService.MediaDownload download =
+                service.downloadForPreview(1L, "preview1");
+
+        assertEquals("预览图.jpg", download.fileName());
+        assertEquals("image/jpeg", download.mimeType());
+        assertEquals(Files.size(file), download.byteSize());
+        assertTrue(download.resource().isReadable());
+        verify(mediaMapper, never()).update(isNull(), any());
+        verify(mediaMapper, never()).insert(any(BydDynastyMediaEntity.class));
+    }
+
+    @Test
+    void 预览内容接口拒绝非READY_URL来源跨项目和缺失文件() {
+        BydDynastyMediaEntity pending = pending("pending1", BydDynastyMediaService.TYPE_IMAGE,
+                "photo.jpg", "image/jpeg", 100);
+        when(mediaMapper.selectOne(any())).thenReturn(pending);
+        IllegalStateException notReady = assertThrows(IllegalStateException.class,
+                () -> service.downloadForPreview(1L, "pending1"));
+        assertTrue(notReady.getMessage().contains("尚未准备完成"));
+
+        BydDynastyMediaEntity url = readyStaged("url1", BydDynastyMediaService.TYPE_IMAGE);
+        url.setSourceKind(BydDynastyMediaService.SOURCE_URL);
+        url.setSourceUrl("https://images.example.com/a.jpg");
+        when(mediaMapper.selectOne(any())).thenReturn(url);
+        IllegalArgumentException notStaged = assertThrows(IllegalArgumentException.class,
+                () -> service.downloadForPreview(1L, "url1"));
+        assertTrue(notStaged.getMessage().contains("不是暂存文件"));
+
+        // 查询条件已限定 project_id，其他项目的 mediaId 查不到记录。
+        when(mediaMapper.selectOne(any())).thenReturn(null);
+        BydDynastyMediaService.MediaNotFoundException cross = assertThrows(
+                BydDynastyMediaService.MediaNotFoundException.class,
+                () -> service.downloadForPreview(1L, "cross1"));
+        assertTrue(cross.getMessage().contains("不存在或不属于当前项目"));
+
+        BydDynastyMediaEntity missingFile = readyStaged("missing1", BydDynastyMediaService.TYPE_IMAGE);
+        when(mediaMapper.selectOne(any())).thenReturn(missingFile);
+        IllegalStateException noFile = assertThrows(IllegalStateException.class,
+                () -> service.downloadForPreview(1L, "missing1"));
+        assertTrue(noFile.getMessage().contains("缺少文件路径"));
+    }
+
+    @Test
     void 所有媒体入口拒绝gzh项目() {
         ArticleProjectEntity gzh = project();
         gzh.setChannel("gzh");
@@ -346,6 +399,7 @@ class BydDynastyMediaServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> service.requireReadyForPush(1L, "media1", BydDynastyMediaService.TYPE_IMAGE));
         assertThrows(IllegalArgumentException.class, () -> service.delete(1L, "media1"));
+        assertThrows(IllegalArgumentException.class, () -> service.downloadForPreview(1L, "media1"));
     }
 
     private ArticleProjectEntity project() {

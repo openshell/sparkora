@@ -3,8 +3,10 @@ package com.sparkora.web.controller;
 import com.sparkora.common.R;
 import com.sparkora.security.SecurityUtil;
 import com.sparkora.service.BydDynastyGenerateService;
+import com.sparkora.service.BydDynastyPreviewService;
 import com.sparkora.service.BydDynastyPushService;
 import com.sparkora.web.dto.BydActivityGenerateRequest;
+import com.sparkora.web.dto.BydPreviewRequest;
 import com.sparkora.web.dto.BydPushJobCreateRequest;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -23,11 +25,14 @@ public class ProjectBydDynastyController {
 
     private final BydDynastyPushService pushService;
     private final BydDynastyGenerateService generateService;
+    private final BydDynastyPreviewService previewService;
 
     public ProjectBydDynastyController(BydDynastyPushService pushService,
-                                       BydDynastyGenerateService generateService) {
+                                       BydDynastyGenerateService generateService,
+                                       BydDynastyPreviewService previewService) {
         this.pushService = pushService;
         this.generateService = generateService;
+        this.previewService = previewService;
     }
 
     /** BYD 推送准备状态（本地 Agent、预检摘要、项目最近结果）。 */
@@ -67,6 +72,25 @@ public class ProjectBydDynastyController {
             return R.fail(400, ex.getMessage());
         } catch (Exception ex) {
             return R.fail(500, "查询小程序生成状态失败: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * 编辑步草稿预览（三角色只读）。
+     *
+     * <p>直接调用推送同源 renderer 编译传入的标题/正文，不读取也不修改当前版本；
+     * 编译失败（公众号 token、损坏媒体地址等）返回中文 400。</p>
+     */
+    @PostMapping("/byd-dynasty/preview")
+    @PreAuthorize("hasAnyRole('ADMIN','EDITOR','VIEWER')")
+    public R<Map<String, Object>> preview(@PathVariable Long projectId,
+                                          @RequestBody(required = false) BydPreviewRequest req) {
+        try {
+            return R.ok(previewService.preview(projectId, req));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return R.fail(400, ex.getMessage());
+        } catch (Exception ex) {
+            return R.fail(500, "生成小程序预览失败: " + ex.getMessage());
         }
     }
 

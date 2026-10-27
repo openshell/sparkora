@@ -60,6 +60,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 | POST | `/api/projects` | ADMIN/EDITOR | `ProjectRequest` + `channel`（可选，缺省 `gzh`；只允许 `gzh`/`byd_miniapp`） | `R<Long>` 项目 id。`gzh`：`topic` 必填、仿写约束生效；`byd_miniapp`：`topic` 可空、忽略仿写参数，创建后立即建空草稿版本 |
 | POST | `/api/projects/{id}/byd-dynasty/generate` | ADMIN/EDITOR | `{activityBrief ≤20000, personalInfo ≤5000}`，均必填 | `{started:true, status:"GENERATING_VERSIONS"}`；非小程序项目/字段缺失/生成中 → `R.fail(400)` 中文原因 |
 | GET | `/api/projects/{id}/byd-dynasty/generate-state` | 三角色 | — | `{generating, lastError?, currentVersionId}`；生成完成后 `currentVersionId` 指向新版本 |
+| POST | `/api/projects/{id}/byd-dynasty/preview` | 三角色 | `{title?, contentMd?}`（两字段均可空） | `{title, blocks[]}`。`blocks` 为 `{type:"text",text}` / `{type:"image",mediaId}`（BYD token）/ `{type:"image",url}`（历史 http 图）/ `{type:"video",mediaId}`；**直接调用 `BydDynastyPlainTextRenderer.compile/renderInline`，与推送同源**；只读零副作用（不落库、不延长媒体、不建任务）；空白标题 → `无标题`，空正文 → 空 blocks；`gzh` 项目、`sparkora-img:`、损坏媒体地址 → 中文 400 |
 | GET | `/api/projects/{id}/byd-dynasty/state` | 三角色 | — | 返回 Agent 预检/最近任务，以及 `circleConfigured`、`circleId`、`circleTitle`、`circleDisabledReason`。固定圈子唯一来源是服务端 `BYD_DYNASTY_CLUB_ID` / `BYD_DYNASTY_CLUB_TITLE`；项目历史不作为第二选项。兼容字段 `clubId` / `clubTitle` 与 0/1 个 `clubTagOptions` 仅服务旧页面。 |
 | POST | `/api/projects/{id}/byd-dynasty/push-jobs` | ADMIN/EDITOR | `{useCircle: boolean}`；旧客户端兼容 `{useClubTag?: boolean, clubId?: string, clubTitle?: string}` | Server 从 `current_version_id` 编译 payload v2（`text/img/video` + media 清单），本机 Agent 领取执行。`useCircle=true` 使用服务端固定圈子；`false` 写入显式空 pair。旧版 pair 只能匹配当前固定圈子，冲突拒绝。成功 v2 任务才将实际圈子对回写项目审计字段。**严格门禁**：仅 `channel == byd_miniapp` 可调用；`gzh` 一律中文 400。payload 不注入封面。 |
 
@@ -77,6 +78,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 | PUT | `/api/projects/{id}/byd-dynasty/media/{mediaId}/content` | ADMIN/EDITOR | 原始字节流写入暂存文件，先写 `.part` 再原子 rename |
 | POST | `/api/projects/{id}/byd-dynasty/media/from-image` | ADMIN/EDITOR | 将已有图库图片注册为 `source_kind=URL` 的 BYD 媒体 |
 | GET | `/api/projects/{id}/byd-dynasty/media/{mediaId}` | 三角色 | 查询媒体状态和元数据 |
+| GET | `/api/projects/{id}/byd-dynasty/media/{mediaId}/content` | 三角色 | 编辑步预览缩略图：仅当前项目 `STAGED + READY` 暂存文件可读；返回二进制 + 记录 MIME + `Content-Disposition: inline`。来源不合法 400、不存在/跨项目 404、未 READY/文件缺失 409。**该二进制接口是 `R<T>` / HTTP 200 约定的例外**；必须带 JWT，浏览器 `<img>` 不能直链，前端用 axios `responseType:'blob'` 取图 |
 | DELETE | `/api/projects/{id}/byd-dynasty/media/{mediaId}` | ADMIN/EDITOR | 删除占位后的尽力清理 |
 | GET | `/api/agent/byd-dynasty/jobs/{jobId}/media/{mediaId}` | Agent Token | 任务范围流式下载；校验 job 归属、状态和 payload 引用 |
 
@@ -105,6 +107,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 
 - **生成步（可选）**：官方活动要求 + 我的情况两个 textarea，提交后 2s 轮询 `generate-state`，成功后跳编辑步；「跳过，直接进入编辑器」= 方式一。
 - **编辑步（自由编辑区）**：标题 + `MarkdownEditor` 正文 + 配图/视频入口。`MarkdownEditor` 增加 `mediaMode`（默认 `gzh`，BYD 传 `byd`）；BYD 粘贴图片/选择 MP4 后上传 BYD 暂存并插入专用 token，不再调用 `usePendingImageFlush` 或七牛上传。视频在前端先读时长/宽高并做第一层限制校验。配图抽屉在 BYD 模式下不设置封面。保存仍走既有 `PUT /versions/{id}/content` 与 `/title`。
+- **编辑步草稿预览（10-27-byd-draft-preview）**：右侧 `BydDraftPreview.vue` 与编辑器组成双栏（30%~75% 可拖拽，`localStorage sparkora.byd-editor.split`），标题/正文变化 400ms 防抖调 `POST /byd-dynasty/preview`，按后端 blocks 渲染小程序草稿消息流：顶部清洗后标题、纯文本气泡（`white-space: pre-wrap`，无 `v-html`）、图片缩略图（图库 URL 直用 / 暂存媒体经鉴权 blob）、视频卡片（图标 + 文件名 + 时长 + 状态，**不请求视频字节**）。`mediaStatus` 非 READY 显示中文占位；编译/网络失败保留上一次成功预览并显示中文错误标签。VIEWER 可看预览，编辑控件仍只读。预览不落库、不延长媒体有效期、不创建任务。
 - **推送步**：标题/字数/图片数/视频数/待准备媒体摘要 + `BydDynastyPanel.vue`。有未解析 token、媒体未 READY、视频超过 3 个或正文为空时阻断推送；创建任务后展示服务端 v2 payload 的媒体结果。
 
 ### 3.3 其它入口
@@ -127,5 +130,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 - [x] 编辑保存：`PUT /versions/{id}/content|title` 成功（正文未变化时前端跳过 content 写入，允许先存标题）。
 - [x] 推送门禁：`byd_miniapp` 项目 DRAFT 状态（手动编辑路径）可直接建推送任务；`gzh` 项目仍要求 `VERSIONS_READY`（单测锁定）。
 - [x] `mvn test` 用例全绿；`npm run build` 通过。
+- [x] 10-27 编辑步草稿预览：预览接口与推送同源 renderer、媒体内容接口鉴权/渠道/READY 门禁、双栏实时预览与错误保留单测通过（`BydDynastyPreviewServiceTest` 5 + `BydDynastyMediaServiceTest` 16；全量 1355 tests 全绿；`npm run build` 通过）。
+- [ ] 10-27 预览浏览器真机验收（编辑 → 图片/视频 token → 预览消息流）→ 留用户联调确认。
 - [ ] 前端浏览器真机验收（建 byd 项目 → 编辑 → 生成/跳过 → 推送面板）→ 留用户联调确认。
 - [ ] 10-20 媒体修复待实施：BYD 图片/视频不进入七牛；图片 sibling、视频 `attachment|mediapreview|duration`、草稿无 `materials`/`surfacePlot`；`gzh` 调用 BYD 用户侧接口均 400。

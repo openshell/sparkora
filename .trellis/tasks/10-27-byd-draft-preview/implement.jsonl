@@ -1,0 +1,7 @@
+{"file":".trellis/spec/backend/byd-miniapp-push.md","reason":"BYD 渠道门禁、正文媒体 token 与纯文本 renderer 的推送真值契约"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"用户侧中文 400、R<T> 包装与二进制接口错误码例外"}
+{"file":".trellis/spec/frontend/index.md","reason":"API 层具名导出、页面骨架、媒体 blob 读取与前端约定"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"预览接口 → 前端消息流 → 媒体内容接口的跨层数据流检查"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"复用 renderer/bydMediaRefs/分栏模式，避免复制 Markdown 解析"}
+{"file":"docs/spec/channel.md","reason":"小程序渠道隔离、媒体链路与接口文档落点"}
+{"file":"docs/spec/preview.md","reason":"公众号预览的既有实现边界，确认小程序预览不复用 wenyan 渲染"}

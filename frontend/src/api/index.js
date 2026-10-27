@@ -403,6 +403,11 @@ export const bydMediaApi = {
   get: (projectId, mediaId) =>
     http.get(`/projects/${projectId}/byd-dynasty/media/${bydMediaIdPath(mediaId)}`,
       { skipGlobalErrorToast: true }),
+  // 编辑步草稿预览：带 JWT 读取暂存图片 blob（<img> 不会带 Authorization，不能直链）。
+  // 失败由预览组件以中文占位/错误标签呈现，不弹全局 toast。
+  content: (projectId, mediaId) =>
+    http.get(`/projects/${projectId}/byd-dynasty/media/${bydMediaIdPath(mediaId)}/content`,
+      { responseType: 'blob', skipGlobalErrorToast: true, timeout: 30000 }),
   remove: (projectId, mediaId) =>
     http.delete(`/projects/${projectId}/byd-dynasty/media/${bydMediaIdPath(mediaId)}`,
       { skipGlobalErrorToast: true })
@@ -425,7 +430,12 @@ export const bydApi = {
   // 生成状态：{generating, lastError, currentVersionId}，生成中 2s 轮询直至 generating=false。
   // 轮询失败由调用方 warn 后继续下一轮——若走全局 toast 会在网络抖动时每 2s 弹一次。
   generateState: (projectId) =>
-    http.get(`/projects/${projectId}/byd-dynasty/generate-state`, { skipGlobalErrorToast: true })
+    http.get(`/projects/${projectId}/byd-dynasty/generate-state`, { skipGlobalErrorToast: true }),
+  // 编辑步草稿预览：与推送同源 renderer 编译 {title, contentMd} → {title, blocks}。
+  // 编译失败返回 R.fail(400)，由预览面板显示中文原因，不弹全局 toast。
+  preview: (projectId, payload) =>
+    http.post(`/projects/${projectId}/byd-dynasty/preview`, payload || {},
+      { skipGlobalErrorToast: true })
 }
 
 export const settingApi = {

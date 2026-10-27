@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"后端测试、只读副作用隔离与提交前质量门禁"}
+{"file":".trellis/spec/backend/byd-miniapp-push.md","reason":"核查预览与推送同源、渠道 400 与媒体 token 分类一致"}
+{"file":".trellis/spec/frontend/index.md","reason":"核查 API 调用方式、自动引入约定与双栏页面实现"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"核查预览零副作用、媒体鉴权与错误降级链路"}
+{"file":"docs/spec/channel.md","reason":"核查新增接口、权限与文档一致性"}
