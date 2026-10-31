@@ -75,10 +75,12 @@ class PromptTemplateLoaderTest {
      * 模板正文须为**无前导/尾随空白**的裸句；VersionService 侧显式补 {@code "\n\n"}。
      * 此处锁定模板形态，防止再度把 {@code "\n\n"} 写回模板（会让 DeepWriter 也多出前导换行、并令
      * VersionService 出现四个换行）。
+     *
+     * <p>10-27-ai-flavor-writing R6：文案由「必须充分体现」降调为「自然融入、不得堆砌/生硬模仿」。
      */
     @Test
     void 风格强化句模板_为无前导换行裸句() {
-        assertEquals("以上语气、句式、结构与用词特征必须在正文中充分体现,不得只在部分段落贴合。",
+        assertEquals("以上风格自然融入正文即可,不得为体现风格而堆砌参数或生硬模仿;与事实铁律冲突时以事实为准。",
                 PromptTemplateLoader.load("shared/style-enforce.st"),
                 "模板须为裸句;前导 \\n\\n 归 VersionService 调用点负责");
     }

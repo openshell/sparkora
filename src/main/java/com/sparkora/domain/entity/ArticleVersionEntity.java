@@ -27,6 +27,8 @@ public class ArticleVersionEntity {
     private String ragStatus;      // S6.1:知识库检索状态 OK/LOW_CONFIDENCE/FAILED/NO_KNOWLEDGE
     private String ragCitations;   // R3:知识库引用明细 JSON [{source,modelName,chunkType,score,chunkText}]
     private String factRisks;      // S9:数值回查结果 JSON [{claim,riskLevel,suggestion}](深度模式)
+    // 10-27 P1a(R11):写作档案快照 JSON {materialMode,fewShot,fewShotSet,stats};旧版本为 null。
+    private String writeProfile;
     private Integer wordCount;
     private Double similarityScore;  // 文章仿写:与原文 5-gram 重合率 0~1(仅仿写版有值)
     private String similarityReport; // 文章仿写:自检明细 JSON {maxRunLength,repeatedRuns:[{text,length}]}

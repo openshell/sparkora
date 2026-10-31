@@ -118,6 +118,12 @@ public class DeepProperties {
      * (official 0.9 / industry 0.7 / media·ugc 0.5;缺档 0.7)。
      */
     private boolean sourceAuthorityEnabled = false;
+    /**
+     * 正文写作 few-shot 语感样本全局开关(10-27-ai-flavor-writing P1,默认 {@code true})。
+     * false 时 system 与 P0 完全一致(不注入样本),用于秒级回滚 / A-B 对比;
+     * 请求级 {@code writeOptions.fewShot=false} 同样可关闭。
+     */
+    private boolean fewshotEnabled = true;
 
     /** 生效正文上限(≤0 视为不截断/使用默认；防御异常配置)。 */
     public int effectiveWebContentMaxChars() {

@@ -37,4 +37,20 @@ public final class LayoutRules {
         if (n <= 3000) return new SectionSpec("5~8", "2~3");
         return new SectionSpec("8~12", "2~4");
     }
+
+    /**
+     * 10-27-ai-flavor-writing P1a(R11):取分节档位的<b>上限</b>(如 {@code "3~5"} → 5),
+     * 供写作简报投影裁剪超档蓝图。解析失败/非区间按档位右端兜底,不抛。
+     */
+    public static int maxSections(Integer targetWords) {
+        String headings = sectionSpec(targetWords).headings();
+        int end = headings.indexOf('~');
+        String tail = end >= 0 ? headings.substring(end + 1) : headings;
+        try {
+            return Integer.parseInt(tail.trim());
+        } catch (NumberFormatException e) {
+            // 档位定义异常不阻断写作,回退中档上限
+            return 5;
+        }
+    }
 }

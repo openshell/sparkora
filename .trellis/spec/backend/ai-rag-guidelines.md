@@ -1454,3 +1454,74 @@ extraCoverage.add(coverageSegment("通用知识", h.modelName(), h.chunkText()))
 String extra = buildExtraCoverage(extraCoverage);
 if (!extra.isEmpty()) { if (covered.length() > 0) covered.append("；"); covered.append(extra); }
 ```
+
+---
+
+## Scenario: 深度写作简报投影 / 预览 / 写作档案（10-27-ai-flavor-writing P1a）
+
+### 1. Scope / Trigger
+- Trigger: 修改深度写作素材投影、`/deep/generate` 写作选项、`/deep/write-brief/preview`、`/deep/write-options`、版本 `write_profile` 或 few-shot 样本；新增/改动任一契约都必须同步本节与 `docs/spec/brief-generation.md §3.10`。
+
+### 2. Signatures
+```java
+// 纯算法：预览接口与 DeepWriterService.write 必须共用同一个实例/方法
+WriterBriefProjector.WriterBrief project(String blueprintJson, String factSheetJson,
+        String taskBriefJson, WriteOptions options, Integer targetWords);
+WriterBriefProjector.renderSections(WriterBrief brief);   // 写作 user prompt 素材段
+
+record WriteOptions(String materialMode, boolean fewShot, String fewShotSet) {
+    static WriteOptions fromMap(Object raw);   // null/缺失 → DEFAULT
+}
+// 默认 compact + fewShot=true + fewShotSet=auto
+DeepWriterService.write(projectId, briefId, stylePrompt, styleName, WriteOptions options);
+DeepWriterService.previewWriterBrief(projectId, briefId, writingBlueprint, WriteOptions options);
+```
+- `POST /api/projects/{id}/deep/generate` body `{briefId, styleIds, writeOptions?}`
+- `POST /api/projects/{id}/deep/write-brief/preview` body `{briefId, writingBlueprint?, writeOptions?}`（只读，不落库）
+- `GET /api/projects/{id}/deep/write-options`
+- DB：`sparkora_article_version.write_profile TEXT`（V30，可空；旧版 NULL）
+
+### 3. Contracts
+- `materialMode ∈ {compact,standard,legacy}`，每节事实上限 6/10；`fewShotSet ∈ {auto,A,B}`；非法值 → 400。
+- 投影顺序：① kind 重算（value 空则 key 含数字→param，否则 background）；② 元叙述 **heading** 无证据删除、有证据并入前一节；仅 **claim** 命中保留该节并由 `writerClaim` 替换为中性指令；③ 超 `LayoutRules.maxSections(target)` 从尾部合并非 HOOK 节；④ 每节限流/去重/去 confidence/source/snippet 截 120；⑤ stats/warnings 只供预览。
+- `sourceFacts` = 事实手册总条数；`omittedFacts = sourceFacts - usedFacts`（含未映射事实）；`legacy` 时 `perSectionCap=0` 且不清洗/合并。
+- few-shot system 顺序：`layout → few-shot → reader-rules → prose-rules → 硬约束 → style`；`auto` 按 `styleName|stylePrompt` 哈希稳定轮换；请求/全局开关关闭时零注入。
+- 正文 AI 调用提额链：`4096 → 8192 → 16384`（reasoning 模型 max_tokens 含推理预算）；批次错误标签与落库标签统一 `nextLabel(projectId)`，不得用批次内下标。
+- 版本 `write_profile` 为生成时快照：`{materialMode,fewShot,fewShotSet,stats}`；旧版本 NULL，前端显示「旧版」。
+
+### 4. Validation & Error Matrix
+- `writeOptions` 非对象/非法枚举/非法布尔 → `IllegalArgumentException` → 400。
+- 预览蓝图缺失 → 400；预览只 `selectById` + 投影，禁止 insert/update。
+- 旧客户端不带 `writeOptions` → compact + fewShot + auto。
+- 三次均 `finish_reason=length` → `AiException`，`runBatch` 计入失败；全部失败 → `failVersionsToReady`。
+- `legacy` 仅后端回滚入口，UI 不暴露。
+
+### 5. Good/Base/Bad Cases
+- Good：预览与写作对同一 brief/blueprint 输出相同 sections/stats；compact 下元叙述 heading 不单列。
+- Base：历史蓝图仍可出稿；旧版本 `write_profile=null` 显示「旧版」。
+- Bad：预览用前端另写一套计数；把「仅 claim 含取证词」的节整节合并/删除；只重试到 8192 就抛；用批次下标当版本标签。
+
+### 6. Tests Required
+- `WriterBriefProjectorTest`：kind、heading/claim 元叙述差异、compact 6/standard 10、超档合并、snippet 去重、stats。
+- `DeepWriterServicePromptTest` / `ProjectionTest`：预览与写作同源、system 顺序、few-shot 轮换/开关、prompt 不含 confidence/source。
+- `DeepWriterServiceRetryTest`：4096→8192→16384 成功；三次均截断抛异常且不落版本。
+- `DeepWriterServiceBatchTest`：错误标签用 `nextLabel`（A/B），部分失败写 `last_version_error`。
+- `DeepControllerContractTest`：options 透传/非法 400、preview 不落库、write-options 元信息。
+- 前端：`npm run build`；版本卡档案标签 + 可读性 chips 可选 Playwright 冒烟。
+
+### 7. Wrong vs Correct
+#### Wrong
+```java
+// 仅 claim 命中取证词就整节合并，丢掉可用的价格梯度节；或只重试到 8192
+if (META.matcher(claim).find()) { mergeIntoPrevious(section); }
+cr = aiClient.chat(system, user, 8192);
+if ("length".equals(cr.finishReason())) throw new AiException("截断", null);
+```
+#### Correct
+```java
+// 只有元叙述 heading 且有证据才合并；claim 交给 writerClaim 中性替换
+if (metaHeading && hasEvidence) { mergeIntoPrevious(section); }
+else { keep(section, writerClaim(claim)); }
+// 8192 仍截断再提额 16384
+cr = aiClient.chat(system, user, 16384);
+```

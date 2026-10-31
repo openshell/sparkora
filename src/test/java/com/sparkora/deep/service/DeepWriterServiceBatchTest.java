@@ -16,6 +16,7 @@ import com.sparkora.service.SettingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -26,6 +27,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -122,6 +124,7 @@ class DeepWriterServiceBatchTest {
         when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
         when(projectMapper.selectById(PROJECT_ID)).thenReturn(project("READY"));
         when(styleMapper.selectBatchIds(List.of(1L, 2L))).thenReturn(List.of(style(1L, "正式"), style(2L, "活泼")));
+        when(versionMapper.selectCount(any())).thenReturn(0L, 1L);   // 下一标签:首个 A、第二个 B
         when(aiClient.chat(anyString(), anyString(), anyInt()))
                 .thenReturn(new AiClient.ChatResult("正文内容", "m", 10))
                 .thenThrow(new AiException("AI 超时", null));
@@ -179,6 +182,28 @@ class DeepWriterServiceBatchTest {
         assertThrows(IllegalStateException.class,
                 () -> service.startBatch(PROJECT_ID, BRIEF_ID, List.of(1L)));
         verify(aiClient, never()).chat(anyString(), anyString(), anyInt());
+    }
+
+    /** 10-27 P1a(R11):写入选项透传到每个风格的版本档案(legacy + 关闭样本)。 */
+    @Test
+    void startBatch_透传写作选项到版本档案() {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+        when(projectMapper.selectById(PROJECT_ID)).thenReturn(project("READY"));
+        when(styleMapper.selectBatchIds(List.of(1L))).thenReturn(List.of(style(1L, "正式")));
+        when(aiClient.chat(anyString(), anyString(), anyInt()))
+                .thenReturn(new AiClient.ChatResult("正文内容", "m", 10));
+        doAnswer(inv -> { ((ArticleVersionEntity) inv.getArgument(0)).setId(401L); return 1; })
+                .when(versionMapper).insert(any(ArticleVersionEntity.class));
+
+        service.startBatch(PROJECT_ID, BRIEF_ID, List.of(1L),
+                new WriteOptions(WriteOptions.MODE_LEGACY, false, WriteOptions.SET_AUTO));
+
+        ArgumentCaptor<ArticleVersionEntity> v = ArgumentCaptor.forClass(ArticleVersionEntity.class);
+        verify(versionMapper).insert(v.capture());
+        String profile = v.getValue().getWriteProfile();
+        assertTrue(profile.contains("\"materialMode\":\"legacy\""), "选项应透传到档案");
+        assertTrue(profile.contains("\"fewShot\":false"), "关闭样本应记录 false");
+        assertTrue(profile.contains("\"fewShotSet\":\"auto\""), "未启用时档案记 auto");
     }
 
     @Test

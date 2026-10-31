@@ -15,6 +15,26 @@
       <div class="q-item"><span class="q-k">契约一致性</span><span class="q-v">{{ pct(quality.taskBriefConsistency) }}</span></div>
     </div>
 
+    <!-- 10-27-ai-flavor-writing P1a(R11/D9.5):写作准备 + 预览写作简报(只读,不落库) -->
+    <section class="writer-prep">
+      <div class="prep-head">
+        <span class="bp-label prep-label"><el-icon><MagicStick /></el-icon>写作准备</span>
+        <el-button size="small" type="primary" plain :disabled="!briefId" @click="previewOpen = true">
+          预览写作简报
+        </el-button>
+        <span v-if="confirmed" class="prep-hint">可在下一步调整写作设置</span>
+      </div>
+      <p class="prep-desc">{{ prepSummary }}</p>
+      <p class="prep-note">预览展示写作模型实际拿到的素材，不会修改蓝图或事实手册；确认后仍可在版本页调整设置。</p>
+    </section>
+    <WriterBriefDrawer
+      v-model="previewOpen"
+      :project-id="projectId"
+      :brief-id="briefId"
+      :blueprint="local"
+      :write-options="writeOptions"
+    />
+
     <!-- 中心论点 / 切入角度 / 叙事弧线 -->
     <section v-if="local.thesis" class="bp-sec">
       <div class="bp-label">中心论点</div>
@@ -114,17 +134,44 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { Document, Warning, WarningFilled } from '@element-plus/icons-vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { Document, MagicStick, Warning, WarningFilled } from '@element-plus/icons-vue'
+import { useWriteOptions } from '../../../composables/useWriteOptions'
+import WriterBriefDrawer from './WriterBriefDrawer.vue'
 
 const props = defineProps({
   blueprint: { type: [Object, String], default: null },
   status: { type: String, default: 'REVIEWING' },
-  busy: { type: Boolean, default: false }
+  busy: { type: Boolean, default: false },
+  /** 10-27 P1a:预览写作简报所需项目/简报 id(缺省时预览按钮禁用) */
+  projectId: { type: [String, Number], default: null },
+  briefId: { type: [String, Number], default: null }
 })
 const emit = defineEmits(['confirm', 'regenerate', 'next'])
 
 const confirmed = computed(() => props.status === 'CONFIRMED')
+
+// ==================== 写作准备(10-27-ai-flavor-writing P1a) ====================
+const previewOpen = ref(false)
+const {
+  options: writeOptions,
+  meta: writeMeta,
+  caps: writeCaps,
+  loadMeta: loadWriteOptions
+} = useWriteOptions(() => props.projectId)
+
+const prepSummary = computed(() => {
+  const o = writeOptions.value || {}
+  const mode = o.materialMode === 'standard' ? '标准' : '精简'
+  const cap = mode === '标准' ? writeCaps.value.standard : writeCaps.value.compact
+  let sample = '样本按风格自动轮换'
+  if (writeMeta.value?.fewShotAvailable === false) sample = '系统已关闭语感样本'
+  else if (!o.fewShot) sample = '不使用语感样本'
+  else if (o.fewShotSet === 'A' || o.fewShotSet === 'B') sample = `固定样本 ${o.fewShotSet}`
+  return `将按${mode}素材投影：每节 ≤${cap} 条事实；${sample}`
+})
+
+onMounted(() => { loadWriteOptions() })
 
 // 深拷贝,编辑不落地 prop
 const clone = (v) => {
@@ -173,6 +220,14 @@ const pct = (v) => typeof v === 'number' ? `${Math.round(v * 100)}%` : '—'
 .q-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
 .q-k { color: var(--faint); font-size: var(--fs-12); line-height: var(--lh-12); }
 .q-v { color: var(--ink); font-size: var(--fs-14); line-height: var(--lh-14); font-weight: 700; }
+
+/* 10-27 P1a:写作准备卡(只读预览入口;不改变确认/重生成动作) */
+.writer-prep { padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); }
+.prep-head { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.prep-label { margin-bottom: 0; }
+.prep-hint { font-size: var(--fs-12); color: var(--faint); }
+.prep-desc { margin: var(--sp-2) 0 0; font-size: var(--fs-13); line-height: var(--lh-14); color: var(--ink); }
+.prep-note { margin: var(--sp-1) 0 0; font-size: var(--fs-12); line-height: 1.6; color: var(--faint); }
 
 .bp-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--sp-4); }
 .bp-panel { background: var(--el-fill-color-lighter); border-radius: var(--radius-sm); padding: var(--sp-4); min-width: 0; }

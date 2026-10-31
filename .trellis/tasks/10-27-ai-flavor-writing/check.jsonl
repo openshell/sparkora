@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/ai-rag-guidelines.md", "reason": "检查 prompt 模板/结构化输出/数值白名单未回归"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "检查验证方式未改写生产数据"}
+{"file": "docs/spec/brief-generation.md", "reason": "核对写作契约与元话语防线是否同步"}
+{"file": "docs/spec/version-generation.md", "reason": "核对共用 prompt 契约段落是否更新"}
+{"file": ".trellis/tasks/10-27-ai-flavor-writing/prd.md", "reason": "逐条核对验收标准"}

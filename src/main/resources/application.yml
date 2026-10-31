@@ -193,6 +193,8 @@ sparkora:
     # 10-05 F:本地自建信源权威分档(默认 false=全部 SOURCE 走单一保守档 0.7,零回归);
     # 开启后按信源 authority_tier 取置信(official 0.9 / industry 0.7 / media·ugc 0.5;缺档 0.7)。
     source-authority-enabled: ${DEEP_SOURCE_AUTHORITY_ENABLED:false}
+    # 10-27 P1:正文写作 few-shot 语感样本全局开关(默认 true;false 时 system 与 P0 一致,可秒级回滚)。
+    fewshot-enabled: ${DEEP_FEWSHOT_ENABLED:true}
   wechat:
     enabled: ${WECHAT_MP_ENABLED:false}
     app-id: ${WECHAT_APP_ID:}

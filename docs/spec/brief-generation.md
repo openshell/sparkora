@@ -80,7 +80,9 @@ graph TD
 | POST | `/deep/clarify/abort` | `{briefId}` | `{briefId, status:"ABORTED"}`；`clarify_status=ABORTED`，幂等 |
 | POST | `/deep/plan` | `{briefId}` | `ArticleBriefEntity`（已回写 research_plan）；基于 TaskBrief 产出**纯事实**研究计划并置 `plan_status=READY`。`task_brief` 空 → 409；8192→16384 重试一次 |
 | POST | `/deep/run` | `{briefId}` | `{briefId, agents, started:true, strategy, webProviderOrder}`；同步校验 + 落 PENDING 占位后立即返回，后台 `@Async` 执行。前置：brief 属路径项目、`gen_mode=DEEP`、澄清已完成（`task_brief` 非空，**兼容存量 `clarify_answers` 非空**）否则 400；`plan_status=PLANNING`、研究计划无 keyQuestions → 409；同一 brief 已在研究中 → 409 |
-| POST | `/deep/generate` | `{briefId, styleIds:[...]}`（兼容单 `styleId`/旧 `stylePrompt`/`styleName`，deprecated） | `{status:"GENERATING_VERSIONS", styleCount:N}` 毫秒级占位，后台 `@Async` 逐风格生成。**须 `writing_blueprint` 非空且 `blueprint_status='CONFIRMED'`，否则 409「写作蓝图尚未确认…」**（评审门，见 §3.7/§6） |
+| POST | `/deep/generate` | `{briefId, styleIds:[...], writeOptions?}`（兼容单 `styleId`/旧 `stylePrompt`/`styleName`，deprecated） | `{status:"GENERATING_VERSIONS", styleCount:N}` 毫秒级占位，后台 `@Async` 逐风格生成。**须 `writing_blueprint` 非空且 `blueprint_status='CONFIRMED'`，否则 409「写作蓝图尚未确认…」**（评审门，见 §3.7/§6）。`writeOptions` 见 §3.10；非法值 → 400 |
+| POST | `/deep/write-brief/preview` | `{briefId, writingBlueprint?, writeOptions?}` | 只读，不落库；返回 `{readerQuestion?, thesis, sections[], stats, warnings[], fewShot{enabled,set}}`（与写作同源投影，见 §6/§3.10）。ADMIN/EDITOR/VIEWER；蓝图缺失/非法选项 → 400 |
+| GET | `/deep/write-options` | — | `{defaults{materialMode,fewShot,fewShotSet}, materialModes[], caps{compact,standard}, fewShotAvailable, fewShotSets[]}`；前端初始化写作设置（legacy 仅后端回滚入口，不在 UI 暴露） |
 | POST | `/deep/blueprint/confirm` | `{briefId, writingBlueprint?}`（`writingBlueprint` 可空；非空为人工编辑后蓝图 JSON） | `ArticleBriefEntity`；置 `blueprint_status=CONFIRMED` 解锁写作。`writing_blueprint` 空（从未生成）→ 409；幂等；带编辑且含 `evidenceMap` 时以事实手册白名单**重算** coverage/gaps/quality |
 | POST | `/deep/brief` | `{briefId}` | `ArticleBriefEntity`；基于事实手册生成写作蓝图（研究完成后后端自动触发一次，此处为手动重试入口）；409=状态冲突 |
 | GET | `/deep/status` | `?briefId`（缺省取最新 DEEP brief） | 见 §3.9 |
@@ -190,6 +192,7 @@ graph TD
 - 生成前置：项目 `gen_mode=DEEP` + `fact_sheet` 非空 + `task_brief` 非空，否则 4xx/409。LLM 8192→16384 重试一次；成功置 `blueprint_status=REVIEWING`（重新生成也覆盖回 REVIEWING，确认后需重新确认）。
 - **人工评审门**：`POST /deep/blueprint/confirm` 置 `CONFIRMED`。带编辑蓝图时若含 `evidenceMap`，以白名单重绑 `entryKeys`、重算 coverage/gaps/quality 后落库（编辑不改 `fact_sheet`，只改蓝图结构）。**写作仅在 `CONFIRMED` 解锁**（见 §6）。
 - 不写项目状态机；只按显式列 set（`UpdateWrapper`），不改 `plan_status`。
+- **prompt 输入（10-27-ai-flavor-writing）**：system 注入 `目标分节数:{{sectionRange}}`（取 `LayoutRules.sectionSpec(wordCountTarget).headings()`，与写作期同档），user prompt 另有 `目标分节数:` 行；heading 必须面向读者、禁止「边界/还缺哪些数据/不确定/行动清单/三种预算」等元叙述标题、不得以交代数据缺口单设一节（缺口只写 `gaps`）；COUNTER 不得写成免责声明，CONCLUSION 不写「行动清单/三种预算/给读者的建议」模板；`constraints` 要求「手册未覆盖的内容不写；确需提及用不带资料来源说明的定性表述一句带过」；研究假设只用于选题判断，不得在 heading/claim 出现「假设/证实/推翻」等研究用语；**claim 与 heading 同强度（Addendum R9）**：只写面向读者的判断，禁止「资料/手册/未给出/未公布/无法确认/只能给出判断规则/数据缺口/证据边界」等取证说明，证据不足时换成可证实的论点或省略该节。
 
 ### 3.8 `blueprint_quality` JSON（C3，确定性本地计算）
 
@@ -207,6 +210,32 @@ graph TD
 `{briefId, genMode, stage, planStatus, toolHealth, webStrategy, webProviderOrder}` 为基础字段；以下为**增量字段（存在才出现，旧前端不读不报错）**：`planReasoning`（=research_reasoning 非空）、`researchPlan`、`questions`/`answers`（存量遗留）、`agents`（research_notes）、`factSheet`、`clarifyStatus`、`clarifySession`、`taskBrief`、`writingBlueprint`、`blueprintStatus`、`blueprintQuality`。
 
 > 轮询注意：前端轮询必须携带**本次启动返回的 briefId** 精确定位（占位行失败被删后按 projectId 取最新会回退到更早旧行，误判状态）。
+
+### 3.10 `writeOptions` 与写作简报投影（10-27-ai-flavor-writing P1a，R11/D9）
+
+`WriteOptions{materialMode, fewShot, fewShotSet}`（请求体可空，缺省 = `compact / true / auto`；非法值 → 400）：
+
+| 字段 | 值域 | 语义 |
+|---|---|---|
+| `materialMode` | `compact`(默认) / `standard` / `legacy` | 每节事实上限 6 / 10；`legacy` 回旧投影（仅后端回滚入口） |
+| `fewShot` | `true`(默认) / `false` | 是否注入语感样本；全局 `DEEP_FEWSHOT_ENABLED=false` 时强制不注入 |
+| `fewShotSet` | `auto`(默认) / `A` / `B` | `auto` 按 `styleName|stylePrompt` 哈希稳定轮换；显式 A/B 时同批全部风格同一套 |
+
+`GET /deep/write-options` 返回前端初始化所需元信息（`defaults`/`materialModes`/`caps`/`fewShotAvailable`/`fewShotSets`）。`POST /deep/write-brief/preview` 与 `DeepWriterService.write` **共用 `WriterBriefProjector`**（禁止前端另写投影规则），输入当前（可未保存）蓝图 + 选项，输出：
+
+```text
+WriterBrief { readerQuestion?, thesis,
+  sections[{sectionId, role, heading, takeaway, coverage, facts[{key,value?,snippet?,kind}]}],
+  stats{sourceSections, keptSections, mergedSections, droppedSections,
+        sourceFacts, usedFacts, omittedFacts, perSectionCap},
+  warnings[] }
+```
+
+确定性规则（顺序固定）：① `kind` 重算——`value`（空则 `key`）含数字 → `param`，否则 `background`（`FactKindRules`；`FactSheetService` 新数据共用）；② 节清洗——heading/claim 命中元叙述（`边界/还缺/行动清单/三种预算/不确定/资料/证据缺口/未给出/判断规则/证实/推翻`）且**无映射证据** → 删除；**heading 命中且有证据 → 并入前一节**（不单列，计入 mergedSections；无前置节时保留并标记需改写标题）；**仅 claim 命中且有证据 → 保留该节**，claim 由 `writerClaim` 替换为中性指令；非元叙述无证据仅保留最后一节 `role=CONCLUSION` 的收束；全部被删时保留最后一节兜底；③ 节数封顶——`LayoutRules.maxSections(target)`（3~5→5），超档从尾部合并相邻非 HOOK 节（claim 以「;」拼接、facts 合并后重新限流、保留靠前 heading）；④ 事实限流——compact 6 / standard 10，按 evidenceMap 原顺序去重后截断，输出去 confidence/source/alternatives，snippet 截 120 字且与 key/value 重复则丢弃；⑤ `readerQuestion` 取 `taskBrief.purpose.value` 首句；⑥ warnings 只供预览展示，不进写作 prompt。`sourceFacts` 为事实手册总条数，`omittedFacts = sourceFacts - usedFacts`（含未映射到任何节的事实）；`materialMode=legacy` 时 `perSectionCap=0` 且不清洗/合并。
+
+版本落库 `write_profile`（V30）为生成时快照，见 [version-generation.md §1/§5](version-generation.md)：
+`{"materialMode":"compact","fewShot":true,"fewShotSet":"A","stats":{...}}`；旧版本为 null。
+
 
 ---
 
@@ -296,7 +325,8 @@ graph TD
 ## 6. 深度写作：按蓝图映射取用 + 数值白名单
 
 - **评审门（C4，10-03-writer-evidence-projection）**：`DeepWriterService.startWithSpecs` 在 claim 前调 `requireConfirmedBlueprint`——要求 `writing_blueprint` 非空**且** `blueprint_status='CONFIRMED'`，否则 `IllegalStateException`（控制器 → 409「写作蓝图尚未确认，请先确认写作蓝图再生成正文」）。**异步体 `write()` 本身不做此门**（异步体内抛会被吞成项目失败，且保持 `write()` 可被单测直接驱动）。
-- **投影模式（`argumentStructure` 非空）**：`write()` 逐节写作——每节仅注入该节 `evidenceMap.entryKeys`（多 evidence 项同 sectionId 合并去重）按 key 从 `fact_sheet` 取到的条目（`buildBlueprintSections`）。system 追加中文硬约束：逐节组织、所有数值必须逐字出自该节【本节可用证据】、蓝图未映射的事实/数值不得出现、`coverage=MISSING/PARTIAL` 的节只用不带具体数值的定性陈述。`coverage` 取该节最差（`MISSING > PARTIAL > COVERED`），非 COVERED 追加显式定性指令。
+- **投影模式（`argumentStructure` 非空）**：`write()` 逐节写作——每节仅注入该节 `evidenceMap.entryKeys`（多 evidence 项同 sectionId 合并去重）按 key 从 `fact_sheet` 取到的条目（`buildBlueprintSections`）。**作者侧元数据不下发（10-27-ai-flavor-writing R2）**：头部只留 `全文主张:<thesis>`（不再有 `audienceAngle`/「写作蓝图」字样），每节块为 `第 N 节(建议主题:<heading>,需改写为面向读者的具体小标题,不得照抄)` + `- 本节要讲清:<claim>`，`全文主张` 后另有「写作要求」行（小标题自行改写、不得照抄、禁元叙述标题），`role`/`narrativeIntent`/`argumentRelation` 一律不进 user prompt。system 追加中文硬约束：按顺序组织各节、节数以排版铁律为准（冲突时合并相近节）、标题必须自行改写且禁止「边界/还缺哪些数据/不确定/行动清单/三种预算」等元叙述标题、所有数值必须逐字出自该节【本节可用证据】、蓝图未映射的事实/数值不得出现、证据不足就不写/可跳过且禁止向读者交代缺口。`coverage` 取该节最差（`MISSING > PARTIAL > COVERED`），非 COVERED 追加显式指令：PARTIAL「本节只写有证据支撑的部分;未列出的内容不写,不得向读者解释缺口」；MISSING「本节证据不足:只写能定性说清的内容,不写数字;若没有可写内容,整节跳过,不得用「资料未给出/待补齐/无法确认」凑节」。**claim 级过滤（Addendum R9）**：包级静态 `META_CLAIM` 命中「资料/素材/手册/知识库 + 未|没有|无」「未给出/未公布/未提供/未收录」「无法确认/无法判断/无法计算」「不能确认/不能判断」「只能给出」「判断规则」「数据缺口/证据边界/证据不足」「站不住脚」「还悬着」时，`- 本节要讲清:` 不再下发原 claim，替换为 `本节只写有证据支撑的判断;未覆盖的版本或参数不写,也不要解释为什么没写`；heading/entryKeys/coverage 与数值白名单不受影响。
+- **人味规则与节奏（10-27-ai-flavor-writing R1/R5/R6/R7 + Addendum R9）**：system 在 `reader-rules` 之后、投影硬约束之前注入共享 `prompts/shared/prose-rules.st`（禁元叙述·含禁信息状态交代「目前能确认/尚未公布/还悬着/没有确定答案/只能给出判断规则/站不住脚/资料未给出」/ 禁模板句·含「而不是」「A,不是B」对仗变体 / 禁加粗金句收尾·全文加粗最多 4 处 / 段落 1~4 句错落 / 破折号最多 2 处 / 参数只在支撑判断时出现·单段最多 3 个数字·禁止照抄配置表参数表·价格与参数只能逐字引用手册原文（不得换算成「万/约/左右」或自造区间））。`prompts/deep/write-system-layout.st` 同批由「每节至少一处加粗」改为「关键判断可用 **加粗** 强调,全文最多 4 处,不要每节都加;单段不超过 5 行,长段拆分;段落长短错落」；`layoutRule` 追加「蓝图节次与本节数冲突时,以本节数为准,合并相近的节」；共享 `prompts/shared/style-enforce.st` 降调为「自然融入正文即可,不得为体现风格而堆砌参数或生硬模仿;与事实铁律冲突时以事实为准」。
 - **降级模式（蓝图 null/解析失败/`argumentStructure` 空数组）**：沿用整本手册注入（保留 `kind` 分组），保证不崩；prompt 与旧实现等价。
 - **数值白名单回查（⑥）**：`allowedFactSubset` 投影模式只取被 `evidenceMap.entryKeys` 映射到的 `fact_sheet` 条目构成允许集合（构造 `{"entries":[…]}`）；降级模式用整本手册。`verifyNumbers` 内部归一化/正则口径与 C7 零回归（复用 `ClaimSimilarity.numberValues`：去千分位/万×1e4/亿×1e8/`BigDecimal` 归一）。蓝图外数值 → `fact_risks` `[{claim,riskLevel:"high",suggestion:"…发布前必须人工核实或删除"}]` 落版本字段。
 - **元话语三层防线（10-02-fix-meta-leak-in-article-body）**：
@@ -314,6 +344,7 @@ graph TD
   | > 3000 | 8~12 | 2~4 |
 
 - **选定标题注入（S6）**：项目 `selected_title` 非空时追加「【用户已选定标题…】」；为空的历史项目不追加。
+- **写作准备卡 + 预览抽屉（前端，10-27-ai-flavor-writing P1a/R11）**：蓝图评审页在质量信号下展示「写作准备」卡——按当前 `writeOptions` 显示「将按精简/标准素材投影：每节 ≤6/10 条事实；样本按风格自动轮换 / 固定 A|B / 不使用」，并提供「预览写作简报」入口（`WriterBriefDrawer.vue`，720px 只读抽屉；打开即调 `POST /deep/write-brief/preview`，传当前**未保存**蓝图 + 选项）。抽屉顶部展示投影 stats（保留/合并/删除节、进入/未进入事实、每节上限、样本），逐节展示建议主题/本节要讲清/coverage/可用事实（key+value+snippet），折叠「未进入写作的事实 N 条」与 warnings，底部声明「这份预览就是写作模型看到的素材，不会修改蓝图或事实手册」；**不展示原始 prompt、不落库**。确认蓝图后卡片保留并提示「可在下一步调整写作设置」；预览按钮仅在拿到 `briefId` 时可用。
 
 ---
 
@@ -376,11 +407,11 @@ graph TD
 
 ## 9. 关键实现路径
 
-- 后端： `com.sparkora.deep.service.*`（`ClarifyConversationService`（C1）/`ResearchPlannerService`（C2）/`BlueprintService`（C3）/`DeepResearchService`/`FactSheetService`/`SubAgentRunner`/`DeepWriterService`（C4））、`com.sparkora.deep.tool.*`、`com.sparkora.deep.search.*`、`com.sparkora.web.controller.DeepController`、`com.sparkora.service.BriefService.generateFromFactSheet`（委托 `BlueprintService`）、`config.DeepProperties`。
+- 后端： `com.sparkora.deep.service.*`（`ClarifyConversationService`（C1）/`ResearchPlannerService`（C2）/`BlueprintService`（C3）/`DeepResearchService`/`FactSheetService`/`SubAgentRunner`/`DeepWriterService`（C4）/`WriterBriefProjector`+`WriteOptions`+`FactKindRules`（P1a））、`com.sparkora.deep.tool.*`、`com.sparkora.deep.search.*`、`com.sparkora.web.controller.DeepController`、`com.sparkora.service.BriefService.generateFromFactSheet`（委托 `BlueprintService`）、`config.DeepProperties`。
 - 认知层 DTO：`com.sparkora.ai.{ClarifyNextDto, TaskBriefDto, ResearchPlanDto, BlueprintDto}`（schema 由类型单一派生）。
-- Prompt 模板：`prompts/clarify/conversation-system.st`、`prompts/clarify/taskbrief-system.st`、`prompts/research/plan-system.st`、`prompts/brief/blueprint-system.st`。
+- Prompt 模板：`prompts/clarify/conversation-system.st`、`prompts/clarify/taskbrief-system.st`、`prompts/research/plan-system.st`、`prompts/brief/blueprint-system.st`、`prompts/shared/{reader-rules,prose-rules,style-enforce}.st`、`prompts/deep/{write-system-base,write-system-kind,write-system-layout,write-fewshot-a,write-fewshot-b}.st`。
 - 前端：`views/project/StepBrief.vue`、`views/project/deep/{DeepPlanCard,ClarifyDialog,TaskBriefCard,BlueprintReview,ResearchProgress,FactSheetSummary,CitationList}.vue`、`api/index.js`（`clarifyStart/clarifyAnswer/clarifyConverge/clarifyAbort/planDeep/confirmBlueprint`）。
-- 表：`sparkora_article_brief`（`V10`/`V11` 认知层列）、`sparkora_article_version`（`fact_risks`）。
+- 表：`sparkora_article_brief`（`V10`/`V11` 认知层列）、`sparkora_article_version`（`fact_risks`、`write_profile`，后者见 `V30`）。
 
 ---
 
@@ -404,7 +435,7 @@ graph TD
 - WEB 命中**默认仍为摘要级**（`snippet`）；**仅背景题**对 top 1–2 URL 用 Tavily `/extract` 补正文片段（工具层截断默认 2000 字），参数题不补抓、SearxNG 命中依赖 Tavily key。`CRAWL4AI_*` 已接入**抓取通道**（`com.sparkora.source.fetch.*`，供信源采集 B 级源用）；但外部搜索正文补抓仍走 Tavily `/extract`，本通道暂未接入 `extract`（仅预留 `FetchTransport` 接口）。
 - 低置信条目以 `warnings` 提示人工核实，不自动剔除。
 - 蓝图质量信号 `taskBriefConsistency` 只反映必要槽位（purpose/audience/mustCover）覆盖比例，**非语义一致性**（LLM 评分未采用，确定性可复现优先）。
-- 证据投影为**硬约束**：蓝图未映射的 fact/数值在写作时不可用；若某节 `coverage=MISSING`，该节只能定性陈述，必要时须由用户回到蓝图评审调整 `entryKeys`。
+- 证据投影为**硬约束**：蓝图未映射的 fact/数值在写作时不可用；若某节 `coverage=MISSING`，写作期证据不足就不写/可跳过，且禁止在正文交代缺口，必要时须由用户回到蓝图评审调整 `entryKeys`。
 - 快速模式已下线（FAST 简报生成代码已于 2026-09-26 删除），其回归条目仅为历史记录。
 - 旧 `clarify_questions`/`clarify_answers` 列保留为存量兼容（新链路不再写），`/deep/status` 的 `questions`/`answers` 与 stage 的 `CLARIFYING`/`CLARIFIED` 仅对存量数据出现。
 - AI 调用重试上限：研究计划/蓝图/TaskBrief 8192→16384 一次；澄清每轮 8192→16384 一次（TaskBrief 两次均失败按会话兜底装配）；正文 4096→8192 一次。

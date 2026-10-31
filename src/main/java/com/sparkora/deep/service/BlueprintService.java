@@ -78,9 +78,12 @@ public class BlueprintService {
             throw new IllegalStateException("意图澄清尚未完成，无法生成写作蓝图");
 
         Set<String> factKeys = factSheetKeys(b.getFactSheet());
+        // 10-27-ai-flavor-writing R5:分节档位与写作期共用 LayoutRules,蓝图 prompt 注入同一档位,
+        // 避免蓝图节数(3~6)与写作排版铁律冲突。
+        String sectionRange = com.sparkora.service.LayoutRules.sectionSpec(p.getWordCountTarget()).headings();
         String system = com.sparkora.ai.PromptTemplateLoader.render("brief/blueprint-system.st",
-                Map.of("schema", AiClient.jsonSchema(BlueprintDto.class)));
-        String user = buildUserPrompt(p, b);
+                Map.of("schema", AiClient.jsonSchema(BlueprintDto.class), "sectionRange", sectionRange));
+        String user = buildUserPrompt(p, b, sectionRange);
 
         // reasoning 模型推理 token 计入 max_tokens:首次 8192;任何失败(截断 finish_reason=length /
         // 空内容 / 非法 JSON / 反序列化失败)提额 16384 重试一次,仅两次均失败才抛
@@ -295,8 +298,8 @@ public class BlueprintService {
 
     // ==================== 组装 / 解析辅助 ====================
 
-    /** 组装 user prompt：项目创建输入 + TaskBrief + 研究假设 + 事实手册。 */
-    private String buildUserPrompt(ArticleProjectEntity p, ArticleBriefEntity b) {
+    /** 组装 user prompt:项目创建输入 + TaskBrief + 研究假设 + 事实手册。 */
+    private String buildUserPrompt(ArticleProjectEntity p, ArticleBriefEntity b, String sectionRange) {
         StringBuilder user = new StringBuilder("主题:").append(p.getTopic() == null ? "" : p.getTopic()).append('\n');
         if (p.getContentDescription() != null && !p.getContentDescription().isBlank()) {
             user.append("内容描述:").append(p.getContentDescription()).append('\n');
@@ -305,6 +308,8 @@ public class BlueprintService {
             user.append("目标读者:").append(p.getAudience()).append('\n');
         }
         user.append("目标字数:").append(p.getWordCountTarget() == null ? 1500 : p.getWordCountTarget()).append('\n');
+        // 10-27-ai-flavor-writing R5:与写作期同一档位,蓝图节数不得越档。
+        user.append("目标分节数:").append(sectionRange).append('\n');
         user.append("\n意图契约(TaskBrief JSON):\n").append(b.getTaskBrief()).append('\n');
         String hypotheses = hypothesesBlock(b.getResearchPlan());
         if (hypotheses != null) user.append(hypotheses);
@@ -319,7 +324,8 @@ public class BlueprintService {
         try {
             JsonNode hs = json.readTree(researchPlan).path("hypotheses");
             if (!hs.isArray() || hs.isEmpty()) return null;
-            StringBuilder sb = new StringBuilder("研究假设(请在论证结构中回应其是否被手册证实或推翻):\n");
+            // 10-27-ai-flavor-writing R4:假设只用于选题判断,不得把「假设/证实/推翻」等研究用语写进 heading/claim
+            StringBuilder sb = new StringBuilder("研究假设(仅用于判断选题价值;不得在 heading/claim 中出现「假设/证实/推翻」等研究用语):\n");
             boolean any = false;
             for (JsonNode h : hs) {
                 String text = h.isTextual() ? h.asText() : h.toString();

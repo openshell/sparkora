@@ -6,7 +6,7 @@
       <el-skeleton :rows="8" animated />
       <p class="gen-tip">
         <el-icon class="spin"><Loading /></el-icon>
-        AI 正在按所选风格逐版生成正文（共 {{ estVersions }} 版，约 {{ estMinutes }} 分钟）{{ isImitation ? '，生成后自动自检与原文相似度' : '' }}，请勿关闭页面…
+        AI 正在按所选风格逐版生成正文（共 {{ estVersions }} 版，约 {{ estMinutes }} 分钟）{{ isImitation ? '，生成后自动自检与原文相似度' : (writeModeLabel ? ' · ' + writeModeLabel : '') }}，请勿关闭页面…
       </p>
     </div>
 
@@ -53,6 +53,8 @@
             <span class="style-desc">{{ s.description }}</span>
           </el-checkbox>
         </el-checkbox-group>
+        <!-- 10-27-ai-flavor-writing P1a(R11):写作设置只作用于深度链路;仿写正文源自原文,不套语感样本 -->
+        <WriterSettings v-if="!isImitation" v-model="writeOptions" :meta="writeMeta" :disabled="submitting" />
         <div class="gen-actions">
           <!-- 上下文条只承载页级动作(去预览/再生成);生成 CTA 文案随勾选数变化,留在此处就近可读 -->
           <span class="gen-count">已选 {{ selectedStyleIds.length }} 个风格 · 每个风格生成一版</span>
@@ -93,12 +95,18 @@
               <!-- S6.1:本版生成时的知识库检索状态(FAILED/LOW_CONFIDENCE 时提示参数未经知识库核实) -->
               <el-tag v-if="v.ragStatus === 'FAILED' || v.ragStatus === 'LOW_CONFIDENCE'"
                       size="small" type="warning" effect="plain" round>参数未经知识库核实</el-tag>
+              <!-- 10-27 P1a:本版写作档案(生成时快照);旧版本/仿写版本为空 → 显示「旧版」 -->
+              <el-tag v-if="!isImitation" size="small" type="info" effect="plain" round class="profile-tag">
+                {{ profileLabel(v) }}
+              </el-tag>
               <!-- R3:知识库引用明细(本版检索注入的命中块) -->
               <el-tag v-if="citationCount(v)" size="small" type="success" effect="plain" round
                       @click="toggleCites(v.id)">引用 {{ citationCount(v) }}</el-tag>
               <!-- 09-10-versions-page-fix:wordCount 空值兜底 -->
               <span class="version-meta">{{ v.wordCount || '—' }}字 · {{ v.aiModel }}</span>
             </div>
+            <!-- 10-27 P1a:确定性可读性检查(节数/加粗/破折号/模板词/元标题/事实风险),只展示与定位 -->
+            <ReadabilityChips :content-md="v.contentMd || ''" :fact-risks="v.factRisks" />
             <!-- 仿写:相似度行(阈值色 + 重复片段明细,可折叠;仅警示不阻断) -->
             <div v-if="isImitation && v.similarityScore != null" class="sim-row" :class="simClass(v.similarityScore)">
               <span class="sim-score">与原文相似度 {{ (v.similarityScore * 100).toFixed(1) }}%</span>
@@ -154,6 +162,9 @@ import { useProjectDetailStore } from '../../store/project-detail'
 import { usePageHeader } from '../../composables/usePageHeader'
 import { Loading, WarningFilled, Edit, MagicStick } from '@element-plus/icons-vue'
 import CitationList from './deep/CitationList.vue'
+import WriterSettings from './deep/WriterSettings.vue'
+import ReadabilityChips from './deep/ReadabilityChips.vue'
+import { useWriteOptions } from '../../composables/useWriteOptions'
 import { reactive } from 'vue'
 
 // 数据全部来自 project-detail store(布局层已负责项目详情与轮询,这里只读 + 触发动作)
@@ -207,6 +218,46 @@ const parseReport = (v) => {
 }
 const simRuns = (v) => parseReport(v)?.repeatedRuns || []
 const simMaxRun = (v) => parseReport(v)?.maxRunLength || 0
+
+// ==================== 10-27-ai-flavor-writing P1a:写作设置 / 版本档案 / 可读性 ====================
+// 设置按项目存 sessionStorage(composable 内),刷新/追加生成复用;仿写链路不带 writeOptions。
+const {
+  options: writeOptions,
+  meta: writeMeta,
+  loadMeta: loadWriteOptions
+} = useWriteOptions(route.params.id)
+// 生成中 selectedStyleIds 已清空,用「本轮实际提交的选项」保持提示/档案语义稳定
+const lastWriteOptions = ref(null)
+const activeWriteOptions = computed(() => lastWriteOptions.value || writeOptions.value)
+const writeModeLabel = computed(() => {
+  if (isImitation.value) return ''
+  const o = activeWriteOptions.value || {}
+  const density = o.materialMode === 'standard' ? '标准素材' : '精简素材'
+  const sample = writeMeta.value?.fewShotAvailable === false || o.fewShot === false
+    ? '无语感样本'
+    : (o.fewShotSet === 'A' || o.fewShotSet === 'B' ? `语感样本 ${o.fewShotSet}` : '语感样本自动')
+  return `${density} · ${sample}`
+})
+
+/** 解析版本写作档案 write_profile(JSON 字符串);旧版本/畸形 → null */
+const profileOf = (v) => {
+  if (!v?.writeProfile) return null
+  if (typeof v.writeProfile === 'object') return v.writeProfile
+  try {
+    const p = JSON.parse(v.writeProfile)
+    return p && typeof p === 'object' ? p : null
+  } catch { return null }
+}
+/** 版本卡档案标签(design D9.5):「去味 A · 精简」/「标准素材」/「旧版」;legacy 标「旧投影」 */
+const profileLabel = (v) => {
+  const p = profileOf(v)
+  if (!p) return '旧版'
+  if (p.materialMode === 'standard') return '标准素材'
+  if (p.materialMode === 'legacy') return '旧投影'
+  if (p.fewShot === false) return '无语感样本 · 精简'
+  const set = p.fewShotSet === 'A' || p.fewShotSet === 'B' ? p.fewShotSet : '自动'
+  return `去味 ${set} · 精简`
+}
 
 // 生成中状态:以 project.status 为唯一事实源,刷新/切页返回均能恢复视图
 const generatingVersions = computed(() => isGeneratingVersions(props.project?.status))
@@ -269,10 +320,11 @@ const doGenerate = async (styleIds) => {
     const entry = store._entryOf(route.params.id)
     const briefId = entry?.brief?.id
     if (!briefId) { ElMessage.error('未找到当前简报,请先完成深度研究'); submitting.value = false; return }
-    const res = await projectApi.generateDeep(route.params.id, briefId, styleIds)
+    const res = await projectApi.generateDeep(route.params.id, briefId, styleIds, writeOptions.value)
     if (res.code === 0) {
       ElMessage.success(`已开始生成 ${styleIds.length} 版，生成完成后自动刷新`)
       lastStyleIds.value = [...styleIds]
+      lastWriteOptions.value = { ...writeOptions.value }
       selectedStyleIds.value = []
       await store.ensureProject(route.params.id, { force: true })
     } else {
@@ -360,6 +412,8 @@ const saveTitle = async (v) => {
 // project 详情由布局层异步加载,挂载时可能尚未就位——watch 兜底(见下)
 onMounted(() => {
   store.ensureVersions(route.params.id); store.ensureStyles(route.params.id)
+  // 10-27 P1a:写作选项元信息(失败保留默认值,不阻断生成)
+  loadWriteOptions()
   // 仿写:装载分析+推荐(推荐角标数据源);仅仿写项目发请求,不以「store 无数据」为条件
   if (props.project?.genSource === 'IMITATION') store.ensureImitation(route.params.id)
   // ?adoptStyle= 为历史意图参数(简报页「采用」入口已移除),此处仅兼容清理防刷新残留

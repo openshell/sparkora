@@ -54,8 +54,9 @@ import java.util.regex.Pattern;
  * 10-03-writer-evidence-projection(C4 写作按映射取用):
  *  写作从「整本 fact_sheet 注入」升级为「按 C3 {@code writing_blueprint} 的 argumentStructure 逐节、
  *  按 evidenceMap.entryKeys 硬约束取用」——每节仅注入该节映射到的 fact 条目,未映射事实/数值不得进正文;
- *  coverage=MISSING/PARTIAL 的节只允许定性陈述。数值回查升级为白名单:投影模式下只拿被映射条目的
- *  子集做允许集合,蓝图外数值 → {@code fact_risks} high。{@code writing_blueprint} 空/解析失败/
+ *  coverage=MISSING/PARTIAL 的节证据不足就不写/可跳过,禁止向读者交代缺口。
+ *  数值回查升级为白名单:投影模式下只拿被映射条目的子集做允许集合,蓝图外数值 → {@code fact_risks} high。
+ *  {@code writing_blueprint} 空/解析失败/
  *  argumentStructure 空数组 → 退化为既有整本手册注入(保留 kind 分组),保证不崩。
  *  {@code write()} 本身不做评审门(异步体内抛会被吞成项目失败);仅同步入口
  *  {@link #startWithSpecs} 要求 {@code writing_blueprint} 非空且 {@code blueprint_status=CONFIRMED}。
@@ -76,11 +77,21 @@ public class DeepWriterService {
     private final StyleProfileMapper styleMapper;
     /** 项目状态机唯一写权持有者(批量链路的抢占/推进/回退)。 */
     private final com.sparkora.service.ProjectStatusService statusService;
+    /** 10-27 P1a(R11):写作简报投影器(预览与写作同源)。 */
+    private final WriterBriefProjector projector;
+    /** 深度配置(few-shot 全局开关);方法注入以保持既有构造器(单测直 new)兼容。 */
+    private com.sparkora.config.DeepProperties deepProps;
 
     // 自注入代理,确保 @Async 生效(startBatch 内 this.runBatch 不会走代理)
     @Autowired
     @Lazy
     private DeepWriterService self;
+
+    /** few-shot 全局开关(不配置 DeepProperties 时默认开)。 */
+    @Autowired(required = false)
+    public void setDeepProperties(com.sparkora.config.DeepProperties deepProps) {
+        this.deepProps = deepProps;
+    }
 
     public DeepWriterService(AiClient aiClient, ObjectMapper json,
                              ArticleBriefMapper briefMapper, ArticleVersionMapper versionMapper,
@@ -96,15 +107,37 @@ public class DeepWriterService {
         this.settingService = settingService;
         this.styleMapper = styleMapper;
         this.statusService = statusService;
+        this.projector = new WriterBriefProjector(json);
     }
 
     /** 版本标签序列(与 VersionService.LABELS 同口径:A/B/C…按项目内已有版本数续编) */
     private static final String LABELS = "ABCDEFGHIJ";
 
-    /** 09-10-style-library-enhance:风格强化句(与 VersionService.generateOne 同款文案,要求特征充分体现)。
-     *  C1:文案外置模板 prompts/shared/style-enforce.st,两链路同源读取。 */
+    /** 09-10-style-library-enhance:风格强化句(与 VersionService.generateOne 同款文案)。
+     *  C1:文案外置模板 prompts/shared/style-enforce.st,两链路同源读取;
+     *  10-27-ai-flavor-writing:降调为「自然融入」,不得为体现风格堆砌/生硬模仿。 */
     private static final String STYLE_ENFORCE =
             com.sparkora.ai.PromptTemplateLoader.render("shared/style-enforce.st", java.util.Map.of());
+
+    /**
+     * 10-27-ai-flavor-writing Addendum R9(design D3b):claim 级取证说明识别(仅用于注入过滤)。
+     * 命中「资料/素材/手册/知识库 + 未|没有|无」「未给出/未公布/未提供/未收录」「无法确认/无法判断/无法计算」
+     * 「不能确认/不能判断/目前能确认」「只能给出」「判断规则」「数据缺口/证据边界/证据不足」
+     * 「没有确定答案/站不住/还悬着」等
+     * 把研究进度/证据边界当读者内容的表述——这类 claim 由 planner 遗留,写作期不再原样下发。
+     * 只作用于 claim 注入文案,heading/entryKeys/coverage 与数值白名单均不受影响。
+     */
+    static final Pattern META_CLAIM = Pattern.compile(
+            "(资料|素材|手册|知识库)(未|没有|无)"
+                    + "|未给出|未公布|未提供|未收录"
+                    + "|无法确认|无法判断|无法计算"
+                    + "|不能确认|不能判断|目前能确认|目前可确认"
+                    + "|只能给出|判断规则|数据缺口|证据边界|证据不足"
+                    + "|没有确定答案|站不住|还悬着");
+
+    /** claim 命中 {@link #META_CLAIM} 时的中性替换文案(只写有证据的判断,不解释缺什么)。 */
+    static final String META_CLAIM_FALLBACK =
+            "本节只写有证据支撑的判断;未覆盖的版本或参数不写,也不要解释为什么没写";
 
     /** 批量生成单条风格选择(已解析:prompt/name 直接喂 {@link #write};legacy 路径 name/prompt 可为空)。 */
     public record StyleSpec(String prompt, String name) {}
@@ -120,7 +153,8 @@ public class DeepWriterService {
         com.sparkora.service.LayoutRules.SectionSpec s =
                 com.sparkora.service.LayoutRules.sectionSpec(targetWords);
         return "排版铁律(公众号正文可读性,必须遵守):全文用 " + s.headings()
-                + " 个「## 小标题」分节,每节 " + s.parasPerSection() + " 段,禁止整篇无分节;\n";
+                + " 个「## 小标题」分节,每节 " + s.parasPerSection() + " 段,禁止整篇无分节;"
+                + "蓝图节次与本节数冲突时,以本节数为准,合并相近的节;\n";
     }
 
     /**
@@ -131,6 +165,11 @@ public class DeepWriterService {
      * @return 占位标记 {status:"GENERATING_VERSIONS", styleCount:N}
      */
     public Map<String, Object> startBatch(Long projectId, Long briefId, List<Long> styleIds) {
+        return startBatch(projectId, briefId, styleIds, WriteOptions.DEFAULT);
+    }
+
+    /** 10-27 P1a:带写作选项的批量入口(旧签名委托默认 compact+fewShot+auto)。 */
+    public Map<String, Object> startBatch(Long projectId, Long briefId, List<Long> styleIds, WriteOptions options) {
         ArticleBriefEntity b = requireBrief(projectId, briefId);
         List<StyleSpec> specs = new ArrayList<>();
         if (styleIds != null && !styleIds.isEmpty()) {
@@ -148,7 +187,7 @@ public class DeepWriterService {
         } else {
             specs.add(new StyleSpec("", ""));   // 无风格:单版默认(style_tag 回退「深度」)
         }
-        return startWithSpecs(projectId, b, specs);
+        return startWithSpecs(projectId, b, specs, options);
     }
 
     /**
@@ -156,13 +195,20 @@ public class DeepWriterService {
      * 与 {@link #startBatch} 共用同一 claim/异步编排。
      */
     public Map<String, Object> startBatchLegacy(Long projectId, Long briefId, String stylePrompt, String styleName) {
+        return startBatchLegacy(projectId, briefId, stylePrompt, styleName, WriteOptions.DEFAULT);
+    }
+
+    /** 10-27 P1a:带写作选项的 deprecated 兼容入口(旧签名委托默认值)。 */
+    public Map<String, Object> startBatchLegacy(Long projectId, Long briefId, String stylePrompt,
+                                                String styleName, WriteOptions options) {
         ArticleBriefEntity b = requireBrief(projectId, briefId);
         StyleSpec spec = new StyleSpec(stylePrompt == null ? "" : stylePrompt, styleName == null ? "" : styleName);
-        return startWithSpecs(projectId, b, List.of(spec));
+        return startWithSpecs(projectId, b, List.of(spec), options);
     }
 
     /** 公共编排:项目校验 + 蓝图评审门 + 陈旧判定 + 原子抢占 + 触发异步 + 返回占位。 */
-    private Map<String, Object> startWithSpecs(Long projectId, ArticleBriefEntity b, List<StyleSpec> specs) {
+    private Map<String, Object> startWithSpecs(Long projectId, ArticleBriefEntity b, List<StyleSpec> specs,
+                                               WriteOptions options) {
         ArticleProjectEntity p = projectMapper.selectById(projectId);
         if (p == null) throw new IllegalArgumentException("项目不存在");
         // C4 写作评审门(仅同步入口;write() 内不做此门——异步体内抛会被吞成项目失败,体验差,
@@ -174,7 +220,8 @@ public class DeepWriterService {
         // 原子抢占:深度源态 READY/DRAFT/VERSIONS_READY 或陈旧生成中;claimed==0 抛 409
         statusService.claimDeepVersionsGenerating(projectId, p, "生成版本");
         // 后台异步生成(经自注入代理确保 @Async 生效)
-        (self == null ? this : self).runBatch(projectId, b.getId(), specs);
+        (self == null ? this : self).runBatch(projectId, b.getId(), specs,
+                options == null ? WriteOptions.DEFAULT : options);
         return Map.of("status", "GENERATING_VERSIONS", "styleCount", specs.size());
     }
 
@@ -206,16 +253,22 @@ public class DeepWriterService {
      */
     @Async
     public void runBatch(Long projectId, Long briefId, List<StyleSpec> specs) {
+        runBatch(projectId, briefId, specs, WriteOptions.DEFAULT);
+    }
+
+    /** 10-27 P1a:带写作选项的异步批量入口(options 透传到每个风格)。 */
+    @Async
+    public void runBatch(Long projectId, Long briefId, List<StyleSpec> specs, WriteOptions options) {
         List<Long> created = new ArrayList<>();
         List<String> errors = new ArrayList<>();
+        WriteOptions opts = options == null ? WriteOptions.DEFAULT : options;
         try {
-            int i = 0;
             for (StyleSpec spec : specs) {
-                String label = i < LABELS.length() ? String.valueOf(LABELS.charAt(i)) : "A";
-                i++;
+                // 错误信息/版本标签都用项目内下一可用标签(不再用批次内下标,避免历史版本 A-H 时错误仍显示 A)
+                String label = nextLabel(projectId);
                 String name = spec.name() == null || spec.name().isBlank() ? "深度" : spec.name();
                 try {
-                    created.add(write(projectId, briefId, spec.prompt(), spec.name()));
+                    created.add(write(projectId, briefId, spec.prompt(), spec.name(), opts, label));
                 } catch (Exception e) {
                     log.warn("深度版本 {}({}) 生成失败 project={}: {}", label, name, projectId, e.getMessage());
                     errors.add("[" + label + ":" + name + "] " + e.getMessage());
@@ -242,6 +295,19 @@ public class DeepWriterService {
      * @return 落库的版本 id
      */
     public Long write(Long projectId, Long briefId, String stylePrompt, String styleName) throws Exception {
+        return write(projectId, briefId, stylePrompt, styleName, WriteOptions.DEFAULT);
+    }
+
+    /** 10-27 P1a:带写作选项的深度写作(旧签名委托默认 compact+fewShot+auto)。 */
+    public Long write(Long projectId, Long briefId, String stylePrompt, String styleName,
+                      WriteOptions options) throws Exception {
+        return write(projectId, briefId, stylePrompt, styleName, options, nextLabel(projectId));
+    }
+
+    /** 10-27 P1a:批次内已确定标签时复用同一标签(避免 runBatch 与 write 各算一次导致错误文案与落库标签不一致)。 */
+    private Long write(Long projectId, Long briefId, String stylePrompt, String styleName,
+                       WriteOptions options, String label) throws Exception {
+        WriteOptions opts = options == null ? WriteOptions.DEFAULT : options;
         ArticleBriefEntity b = briefMapper.selectById(briefId);
         if (b == null) throw new IllegalArgumentException("brief 不存在");
         // 09-27-deep-writing-adaptive-sections:取一次项目快照(wordCountTarget 注入 + title 回退复用),
@@ -262,24 +328,42 @@ public class DeepWriterService {
         JsonNode blueprint = parseBlueprint(b.getWritingBlueprint());
         boolean projection = blueprint != null && blueprint.path("argumentStructure").isArray()
                 && !blueprint.path("argumentStructure").isEmpty();
+        // 10-27 P1a:compact/standard 走 WriterBriefProjector;legacy 回旧投影(buildBlueprintSections)。
+        boolean useWriterBrief = projection && !WriteOptions.MODE_LEGACY.equals(opts.materialMode());
         // R2(09-27-deep-writing-adaptive-sections):排版铁律「节数行」按目标字数自适应;其余铁律逐字保留。
         // C1:固定指令文字块外置为模板(prompts/deep/write-system-*.st 与 shared/reader-rules.st),
         // 动态的 [[layoutRule]] 与 [[hasKind]] 分支仍由 Java 控制,拼接结构逐字不变。
+        // 10-27 P1a(R10/D9.4):few-shot 语感样本——开关关闭时不注入(system 与 P0 完全一致);
+        // auto 按 styleName|stylePrompt 哈希在 A/B 间轮换,显式 A/B 时全部风格同一套。
+        boolean fewShot = fewShotEnabled(opts);
+        String fewShotSet = resolveFewShotSet(opts, styleName, stylePrompt);
         String system = com.sparkora.ai.PromptTemplateLoader.render("deep/write-system-base.st", java.util.Map.of())
-                + (hasKind
+                + (hasKind || useWriterBrief
                     ? com.sparkora.ai.PromptTemplateLoader.render("deep/write-system-kind.st", java.util.Map.of())
                     : "")
                 + layoutRule(p == null ? null : p.getWordCountTarget())
                 + com.sparkora.ai.PromptTemplateLoader.render("deep/write-system-layout.st", java.util.Map.of())
-                + com.sparkora.ai.PromptTemplateLoader.render("shared/reader-rules.st", java.util.Map.of());
+                + (fewShot
+                    ? com.sparkora.ai.PromptTemplateLoader.render(
+                            "deep/write-fewshot-" + fewShotSet.toLowerCase(java.util.Locale.ROOT) + ".st",
+                            java.util.Map.of())
+                    : "")
+                + com.sparkora.ai.PromptTemplateLoader.render("shared/reader-rules.st", java.util.Map.of())
+                // 10-27-ai-flavor-writing R1:人味铁律(禁元叙述/模板句/加粗金句/破折号限额/数值密度)。
+                // 位于 reader-rules 之后、投影硬约束之前(design D1);模板以裸句结尾,此处补换行
+                // 与 reader-rules 分块(reader-rules 自身无末尾换行)。
+                + "\n" + com.sparkora.ai.PromptTemplateLoader.render("shared/prose-rules.st", java.util.Map.of());
         // C4 硬约束(投影模式):蓝图未映射的事实/数值不得进入正文;每节数值逐字出自【本节可用证据】。
+        // 10-27-ai-flavor-writing R3/R4:标题与结构所有权回到写作模型(gaps 不落正文)。
         if (projection) {
             system = system + "\n深度写作硬约束(写作蓝图已确认,必须遵守):\n"
-                    + "1. 逐节写作:严格按下方各节「## 标题」的节次与标题组织正文。\n"
+                    + "1. 按顺序组织各节;节数以排版铁律为准,蓝图节次与之冲突时合并相近的节;"
+                    + "小标题必须自行改写为面向读者的具体表达,禁止照抄下方「建议主题」,"
+                    + "禁止「边界」「还缺哪些数据」「不确定」「行动清单」「三种预算」等元叙述标题。\n"
                     + "2. 正文中出现的所有具体数值必须逐字出自该节【本节可用证据】;"
                     + "蓝图未映射到本节的任何事实/数值不得出现。\n"
-                    + "3. 【本节可用证据】中标注 coverage=MISSING/PARTIAL 的论点,"
-                    + "只能用不带具体数值的定性陈述,不得给出任何数字。\n";
+                    + "3. 证据不足就不写,必要时整节跳过;禁止向读者交代数据缺口"
+                    + "(如「资料未给出」「尚未公布」「无法确认」「待补齐」)。\n";
         }
         system = system + "\n";
         // 09-10-style-library-enhance:风格指令从 user prompt 迁入 system prompt(与仿写链路统一注入位置)
@@ -297,8 +381,15 @@ public class DeepWriterService {
         if (p != null && p.getContentDescription() != null && !p.getContentDescription().isBlank()) {
             user.append("内容描述:").append(p.getContentDescription()).append('\n');
         }
-        if (projection) {
-            // C4:逐节投影——每节仅注入该节 evidenceMap.entryKeys 对应的 fact 条目(按 key 从 fact_sheet 取)。
+        WriterBriefProjector.WriterBrief writerBrief = null;
+        if (useWriterBrief) {
+            // 10-27 P1a:写作简报投影(节清洗/超档合并/事实限流/kind 重算),预览接口与本处同源。
+            writerBrief = projector.project(b.getWritingBlueprint(), b.getFactSheet(), b.getTaskBrief(), opts, target);
+            user.append(WriterBriefProjector.renderSections(writerBrief));
+        } else if (projection) {
+            // legacy 回滚:C4 旧投影——每节仅注入该节 evidenceMap.entryKeys 对应 fact 条目。
+            // 仍投影一次仅用于写作档案 stats(prompt 不用投影结果,保证旧投影逐字不变)。
+            writerBrief = projector.project(b.getWritingBlueprint(), b.getFactSheet(), b.getTaskBrief(), opts, target);
             user.append(buildBlueprintSections(blueprint, entries, hasKind));
         } else {
             // 降级模式(无蓝图/解析失败/argumentStructure 空):沿用整本手册注入(保留 kind 分组),保证不崩。
@@ -322,7 +413,8 @@ public class DeepWriterService {
         // 末尾指引句(投影/降级共用):直接写正文 Markdown。
         user.append("直接写正文 Markdown。");
         // R4(09-27-brief-writing-linkage-fix):正文是全链路最长输出,对齐 R4/R6 范式——
-        // 首次 4096;截断(finish_reason=length)或异常提额 8192 重试一次,仅两次均失败才抛。
+        // 首次 4096;截断(finish_reason=length)或异常提额 8192;仍截断再提额 16384(reasoning 模型
+        // 的 max_tokens 含推理预算,实测 8192 可能被推理吃光,见 ai-rag-guidelines.md)。
         // 重试只包裹 AI 调用,版本 insert 仍只执行一次(下方落库逻辑不动)。
         AiClient.ChatResult cr;
         try {
@@ -332,10 +424,19 @@ public class DeepWriterService {
             }
         } catch (Exception first) {
             log.warn("深度写作首次失败,提额重试(8192) briefId={}: {}", briefId, first.getMessage());
-            cr = aiClient.chat(system,
-                    user + "\n注意:上次输出被截断,请输出完整正文。", 8192);
-            if ("length".equals(cr.finishReason())) {
-                throw new AiException("AI 输出两次均被 max_tokens 截断(正文)", first);
+            try {
+                cr = aiClient.chat(system,
+                        user + "\n注意:上次输出被截断,请输出完整正文。", 8192);
+                if ("length".equals(cr.finishReason())) {
+                    throw new AiException("AI 输出仍被 max_tokens 截断(正文)", first);
+                }
+            } catch (Exception second) {
+                log.warn("深度写作二次失败,再提额重试(16384) briefId={}: {}", briefId, second.getMessage());
+                cr = aiClient.chat(system,
+                        user + "\n注意:上次输出被截断,请输出完整正文。", 16384);
+                if ("length".equals(cr.finishReason())) {
+                    throw new AiException("AI 输出三次均被 max_tokens 截断(正文)", first);
+                }
             }
         }
         String content = cr.content();
@@ -381,14 +482,100 @@ public class DeepWriterService {
         // 09-10-versions-page-fix:深度链路此前漏填 title/version_label/style_tag/word_count,
         // 与多版本链路(VersionService.generateOne)对齐补齐,消除版本页 undefined/null 与字数统计为空
         v.setTitle(resolveTitle(p == null ? null : p.getSelectedTitle(), content, p == null ? null : p.getTopic()));
-        v.setVersionLabel(nextLabel(projectId));
+        v.setVersionLabel(label);
         // style_tag 列 VARCHAR(20),超长截断防御(PG 超长 insert 直接报错会阻断整次生成)
         String tag = styleName == null || styleName.isBlank() ? "深度" : styleName;
         v.setStyleTag(tag.length() > 20 ? tag.substring(0, 20) : tag);
         v.setWordCount(content.length());
+        // 10-27 P1a(R11):写作档案快照(options/stats/实际 few-shot set),旧版为 null。
+        v.setWriteProfile(buildWriteProfile(opts, fewShot, fewShotSet, writerBrief));
         v.setCreatedAt(LocalDateTime.now());
         versionMapper.insert(v);
         return v.getId();
+    }
+
+    /**
+     * 10-27 P1a:版本写作档案(design D9.3)。生成时快照,不随正文编辑回写。
+     * 无蓝图(降级模式)时 stats 全 0,仍记录 options 与 few-shot 实际状态。
+     */
+    private String buildWriteProfile(WriteOptions opts, boolean fewShot, String fewShotSet,
+                                     WriterBriefProjector.WriterBrief writerBrief) throws Exception {
+        WriterBriefProjector.Stats s = writerBrief == null
+                ? new WriterBriefProjector.Stats(0, 0, 0, 0, 0, 0, 0, 0)
+                : writerBrief.stats();
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("sourceSections", s.sourceSections());
+        stats.put("keptSections", s.keptSections());
+        stats.put("mergedSections", s.mergedSections());
+        stats.put("droppedSections", s.droppedSections());
+        stats.put("sourceFacts", s.sourceFacts());
+        stats.put("usedFacts", s.usedFacts());
+        stats.put("omittedFacts", s.omittedFacts());
+        stats.put("perSectionCap", s.perSectionCap());
+        Map<String, Object> profile = new LinkedHashMap<>();
+        profile.put("materialMode", opts.materialMode());
+        profile.put("fewShot", fewShot);
+        // 未启用样本时记 auto(未实际使用 A/B 套),便于前端区分「关闭」与「用了哪套」
+        profile.put("fewShotSet", fewShot ? fewShotSet : WriteOptions.SET_AUTO);
+        profile.put("stats", stats);
+        return json.writeValueAsString(profile);
+    }
+
+    /** few-shot 是否注入:请求开关 && 全局开关(DeepProperties 缺省为开)。 */
+    boolean fewShotEnabled(WriteOptions opts) {
+        if (opts == null || !opts.fewShot()) return false;
+        return deepProps == null || deepProps.isFewshotEnabled();
+    }
+
+    /**
+     * 实际 few-shot 套:显式 A/B → 该套;auto → 按 {@code styleName|stylePrompt} 哈希在 A/B 间稳定轮换。
+     * 同一风格稳定,不同风格尽量不同套(空风格按「深度」参与哈希)。
+     */
+    static String resolveFewShotSet(WriteOptions opts, String styleName, String stylePrompt) {
+        if (opts != null && (WriteOptions.SET_A.equals(opts.fewShotSet())
+                || WriteOptions.SET_B.equals(opts.fewShotSet()))) {
+            return opts.fewShotSet();
+        }
+        String name = styleName == null || styleName.isBlank() ? "深度" : styleName;
+        String prompt = stylePrompt == null ? "" : stylePrompt;
+        return Math.floorMod((name + "|" + prompt).hashCode(), 2) == 0
+                ? WriteOptions.SET_A : WriteOptions.SET_B;
+    }
+
+    /**
+     * 10-27 P1a(R11):写作简报预览(只读,不落库)。与 {@link #write} 共用 {@link WriterBriefProjector},
+     * 输入当前(可未保存)蓝图 + 写作选项,输出与写作同源的投影结构。
+     */
+    public Map<String, Object> previewWriterBrief(Long projectId, Long briefId,
+                                                  String writingBlueprint, WriteOptions options) {
+        ArticleBriefEntity b = requireBrief(projectId, briefId);
+        String blueprint = writingBlueprint != null && !writingBlueprint.isBlank()
+                ? writingBlueprint : b.getWritingBlueprint();
+        if (blueprint == null || blueprint.isBlank()) {
+            throw new IllegalArgumentException("写作蓝图尚未生成,无法预览写作简报");
+        }
+        ArticleProjectEntity p = null;
+        try {
+            p = projectMapper.selectById(projectId);
+        } catch (Exception e) {
+            log.warn("预览写作简报取项目快照失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        WriteOptions opts = options == null ? WriteOptions.DEFAULT : options;
+        WriterBriefProjector.WriterBrief brief = projector.project(
+                blueprint, b.getFactSheet(), b.getTaskBrief(), opts,
+                p == null ? null : p.getWordCountTarget());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("readerQuestion", brief.readerQuestion());
+        out.put("thesis", brief.thesis());
+        out.put("sections", brief.sections());
+        out.put("stats", brief.stats());
+        out.put("warnings", brief.warnings());
+        Map<String, Object> fewShot = new LinkedHashMap<>();
+        fewShot.put("enabled", fewShotEnabled(opts));
+        // 预览无具体风格:auto 保持 auto,显式 A/B 原样返回(与档案的「实际套」区分)
+        fewShot.put("set", opts.fewShotSet());
+        out.put("fewShot", fewShot);
+        return out;
     }
 
     /**
@@ -465,13 +652,20 @@ public class DeepWriterService {
      *
      * <p>每节仅注入该节 {@code evidenceMap.entryKeys}(可多个 evidence 项同 sectionId,合并去重)
      * 按 key 从 fact_sheet 取到的条目;kind 分组语义由 {@link #buildFactContext} 沿用。
-     * {@code coverage=MISSING/PARTIAL} 的节追加显式定性指令(不得给出具体数值)。
+     * {@code coverage=MISSING/PARTIAL} 的节追加显式指令:证据不足就不写/可跳过,禁止向读者交代缺口。
+     * <p>10-27-ai-flavor-writing Addendum R9:{@code claim} 命中取证说明时经 {@link #writerClaim} 替换为中性指令,
+     * heading/entryKeys/coverage 不变。
      */
     static String buildBlueprintSections(JsonNode blueprint, JsonNode entries, boolean hasKind) {
         StringBuilder out = new StringBuilder();
         String thesis = text(blueprint, "thesis");
-        String angle = text(blueprint, "audienceAngle");
-        out.append("写作蓝图(thesis:").append(thesis).append(";读者切入:").append(angle).append("):\n");
+        // 10-27-ai-flavor-writing R2:只留读者侧素材。不再注入 audienceAngle/「写作蓝图」字样;
+        // 作者侧字段(role/narrativeIntent/argumentRelation)一律不下发(design D2)。
+        out.append("全文主张:").append(thesis).append('\n');
+        // 10-27-ai-flavor-writing R3:标题改写硬要求同时落在 user 块(不只靠 system 末尾硬约束),
+        // 紧贴逐节素材,避免模型照抄 planner 的 AI 腔 heading。
+        out.append("写作要求:小标题须自行改写成面向读者的具体表达,不得照抄「建议主题」,"
+                + "不得使用「边界」「还缺哪些数据」「不确定」「行动清单」「三种预算」等元叙述标题。\n");
         // key → entry 投影索引(fact_sheet 内 key 稳定唯一,首见为准)
         Map<String, JsonNode> byKey = new LinkedHashMap<>();
         for (JsonNode e : entries) {
@@ -479,14 +673,16 @@ public class DeepWriterService {
             if (!k.isBlank()) byKey.putIfAbsent(k, e);
         }
         JsonNode evidenceMap = blueprint.path("evidenceMap");
+        int idx = 0;
         for (JsonNode section : blueprint.path("argumentStructure")) {
+            idx++;
             String sectionId = text(section, "sectionId");
             String heading = text(section, "heading");
-            out.append("\n## ").append(heading.isBlank() ? sectionId : heading).append('\n');
-            appendKV(out, "本节角色", text(section, "role"));
-            appendKV(out, "本节论点", text(section, "claim"));
-            appendKV(out, "叙述意图", text(section, "narrativeIntent"));
-            appendKV(out, "与全文关系", text(section, "argumentRelation"));
+            // 标题降级为「建议主题」,并明确要求写作期改写(不得照抄 planner 的 AI 腔 heading)
+            out.append("\n第 ").append(idx).append(" 节(建议主题:")
+                    .append(heading.isBlank() ? sectionId : heading)
+                    .append(",需改写为面向读者的具体小标题,不得照抄)\n");
+            appendKV(out, "本节要讲清", writerClaim(text(section, "claim")));
             // 收集该节 entryKeys(多 evidence 项同 sectionId 合并去重)与最差 coverage
             List<String> keys = new ArrayList<>();
             String coverage = null;
@@ -498,7 +694,7 @@ public class DeepWriterService {
                 }
                 coverage = worstCoverage(coverage, text(ev, "coverage"));
             }
-            // 无 evidenceMap 项/无有效 key → 视为 MISSING(该节只能定性)
+            // 无 evidenceMap 项/无有效 key → 视为 MISSING(证据不足就不写/可跳过)
             if (coverage == null) coverage = "MISSING";
             // 仅取映射到的条目(蓝图未映射的 fact 条目一律不进本节)
             com.fasterxml.jackson.databind.node.ArrayNode matched =
@@ -530,12 +726,13 @@ public class DeepWriterService {
         return -1;
     }
 
-    /** 非 COVERED 节的显式定性指令(不得给出任何数字)。 */
+    /** 非 COVERED 节的显式指令(证据不足就不写/可跳过,禁止向读者交代缺口;design D3)。 */
     static String coverageInstruction(String coverage) {
         if ("PARTIAL".equals(coverage)) {
-            return "本节所需证据仅部分在事实手册中：只有上方列出的证据可逐字引用数值,未列出的不得给出任何数字。";
+            return "本节只写有证据支撑的部分;未列出的内容不写,不得向读者解释缺口。";
         }
-        return "本节所需证据未在事实手册中：正文只能用不带具体数值的定性陈述,不得给出任何数字。";
+        return "本节证据不足:只写能定性说清的内容,不写数字;若没有可写内容,整节跳过,"
+                + "不得用「资料未给出/待补齐/无法确认」凑节。";
     }
 
     /**
@@ -577,6 +774,16 @@ public class DeepWriterService {
 
     private static String text(JsonNode node, String field) {
         return node.path(field).asText("").trim();
+    }
+
+    /**
+     * 10-27-ai-flavor-writing Addendum R9(design D3b):claim 注入前过滤取证说明。
+     * 命中 {@link #META_CLAIM} 时不下发原文(否则「目前能确认…只能给出判断规则/站不住脚」被照写进正文),
+     * 改为中性写作指令;未命中原样返回。headings/entryKeys/coverage 均不经过此方法。
+     */
+    static String writerClaim(String claim) {
+        if (claim == null || claim.isBlank()) return claim;
+        return META_CLAIM.matcher(claim).find() ? META_CLAIM_FALLBACK : claim;
     }
 
     /**

@@ -247,14 +247,27 @@ class FactSheetServiceTest {
         assertEquals("param", e.path("kind").asText(), "参数题产出的 fact 应标 param");
     }
 
-    /** 无 question 信号(历史数据/缺字段)→ kind 兜底 param,不抛异常。 */
+    /**
+     * 无 question 信号(历史数据/缺字段)且无 value:value 空则回退 claim,
+     * claim 无数字 → background(10-27 P1a 起与投影器共用 {@link FactKindRules},不再一律兜底 param)。
+     */
     @Test
-    void kind_无问题信号_兜底param且不抛() throws Exception {
+    void kind_无问题信号且无数字_按值规则标background() throws Exception {
         // 旧历史 notes 无 question 字段(或为空)
         String notes = "[{\"agentId\":1,\"status\":\"DONE\","
                 + "\"factsJson\":\"{\\\"facts\\\":[{\\\"claim\\\":\\\"某事实\\\",\\\"source\\\":{\\\"type\\\":\\\"KB\\\"},\\\"confidence\\\":0.9}],\\\"gaps\\\":[]}\",\"webCount\":0}]";
         JsonNode e = sheet(svc.merge(notes)).path("entries").get(0);
-        assertEquals("param", e.path("kind").asText(), "无问题信号应兜底 param");
+        assertEquals("background", e.path("kind").asText(), "claim 无数字应按 FactKindRules 标 background");
+    }
+
+    /** 10-27 P1a(R11):非背景题、value 无数字 → 按 FactKindRules 重算为 background(不再全 param)。 */
+    @Test
+    void kind_非背景题无数字value_标background() throws Exception {
+        String notes = "[{\"agentId\":1,\"question\":\"产品策略是什么?\",\"status\":\"DONE\","
+                + "\"factsJson\":\"{\\\"facts\\\":[{\\\"claim\\\":\\\"产品策略以纯电为主\\\",\\\"value\\\":\\\"纯电方向\\\","
+                + "\\\"source\\\":{\\\"type\\\":\\\"KB\\\"},\\\"confidence\\\":0.9}],\\\"gaps\\\":[]}\",\"webCount\":0}]";
+        JsonNode e = sheet(svc.merge(notes)).path("entries").get(0);
+        assertEquals("background", e.path("kind").asText(), "value 无数字应按 FactKindRules 标 background");
     }
 
     /** 近似归并后 kind 取簇首条(代表 fact)的问题类型。 */

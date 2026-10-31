@@ -33,8 +33,8 @@ import static org.mockito.Mockito.when;
 /**
  * DeepWriterService 正文提额重试单测(09-27-brief-writing-linkage-fix R4/AC-04)。
  *
- * <p>首次 4096 失败(截断/异常)→ 提额 8192 重试一次并成功落版本;首次成功仅调 1 次、不重试;
- * 两次均被截断 → 抛 AiException(使 runBatch 计入失败),且不落版本。
+ * <p>首次 4096 失败(截断/异常)→ 提额 8192;8192 仍失败 → 再提额 16384(reasoning 预算);
+ * 首次成功仅调 1 次;三次均被截断 → 抛 AiException(使 runBatch 计入失败),且不落版本。
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -107,13 +107,29 @@ class DeepWriterServiceRetryTest {
     }
 
     @Test
-    void 两次均截断_抛异常且不落版本() throws Exception {
+    void 二次截断_16384重试成功并落版本() throws Exception {
         when(aiClient.chat(anyString(), anyString(), anyInt()))
                 .thenReturn(new AiClient.ChatResult("半截一", "m", 10, "length"))
-                .thenReturn(new AiClient.ChatResult("半截二", "m", 10, "length"));
+                .thenReturn(new AiClient.ChatResult("半截二", "m", 10, "length"))
+                .thenReturn(new AiClient.ChatResult("完整正文", "m", 30, "stop"));
+
+        Long id = service.write(PROJECT_ID, BRIEF_ID, "", "深度");
+
+        org.junit.jupiter.api.Assertions.assertEquals(11L, id);
+        verify(aiClient).chat(anyString(), anyString(), eq(8192));
+        verify(aiClient).chat(anyString(), anyString(), eq(16384));
+        verify(versionMapper, times(1)).insert(any(ArticleVersionEntity.class));
+    }
+
+    @Test
+    void 三次均截断_抛异常且不落版本() throws Exception {
+        when(aiClient.chat(anyString(), anyString(), anyInt()))
+                .thenReturn(new AiClient.ChatResult("半截一", "m", 10, "length"))
+                .thenReturn(new AiClient.ChatResult("半截二", "m", 10, "length"))
+                .thenReturn(new AiClient.ChatResult("半截三", "m", 10, "length"));
 
         assertThrows(AiException.class, () -> service.write(PROJECT_ID, BRIEF_ID, "", "深度"));
-        verify(aiClient).chat(anyString(), anyString(), eq(8192));
+        verify(aiClient).chat(anyString(), anyString(), eq(16384));
         verify(versionMapper, never()).insert(any(ArticleVersionEntity.class));
     }
 }

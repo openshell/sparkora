@@ -242,6 +242,7 @@
         <DeepPlanCard v-if="deepPlan" :plan="deepPlan" :reasoning="deepReasoning" />
         <FactSheetSummary v-if="deepFactSheet" :fact-sheet="deepFactSheet" />
         <BlueprintReview :blueprint="deepBlueprint" :status="deepBlueprintStatus" :busy="deepBusy"
+                         :project-id="route.params.id" :brief-id="deepBriefId"
                          @confirm="onBlueprintConfirm" @regenerate="onBlueprintRegenerate" @next="onDeepGenerate" />
       </template>
 
@@ -279,6 +280,7 @@ import FactSheetSummary from './deep/FactSheetSummary.vue'
 import CitationList from './deep/CitationList.vue'
 import http from '../../api/http'
 import { usePageHeader } from '../../composables/usePageHeader'
+import { useWriteOptions } from '../../composables/useWriteOptions'
 
 // 数据全部来自 project-detail store(布局层已负责装载与轮询,这里只读 + 触发动作)
 const props = defineProps({ project: Object })
@@ -286,6 +288,9 @@ const store = useProjectDetailStore()
 
 const route = useRoute()
 const router = useRouter()
+// 10-27 P1a:写作选项按项目共享(与 BlueprintReview 预览/版本页设置同一份 sessionStorage 状态);
+// 蓝图页「进入多版本生成」也应带上当前选项,避免预览摘要与本次生成口径不一致。
+const { options: writeOptions } = useWriteOptions(() => route.params.id)
 const brief = computed(() => props.project ? store.brief(route.params.id) : null)
 const briefError = computed(() => props.project ? store.briefError(route.params.id) : '')
 
@@ -672,8 +677,9 @@ const onDeepGenerate = async () => {
   deepBusy.value = true
   try {
     // 09-27-gen-async 异步化:毫秒级返回占位,后台逐风格生成;跳版本页后由布局层轮询状态翻转刷新。
-    // styleIds 缺省 = 无风格单版默认(后端 startBatchLegacy 语义,style_tag 回退「深度」)
-    const res = await projectApi.generateDeep(route.params.id, deepBriefId.value)
+    // styleIds 缺省 = 无风格单版默认(后端 startBatchLegacy 语义,style_tag 回退「深度」);
+    // 10-27 P1a:带上项目共享的写作选项(缺省 compact+fewShot+auto,与写作准备摘要一致)
+    const res = await projectApi.generateDeep(route.params.id, deepBriefId.value, [], writeOptions.value)
     if (res.code !== 0) throw new Error(res.msg)
     ElMessage.success('已开始生成正文，生成完成后自动刷新')
     await store.ensureProject(route.params.id, { force: true })

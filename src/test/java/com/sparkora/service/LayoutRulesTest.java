@@ -26,6 +26,16 @@ class LayoutRulesTest {
         assertSpec(Integer.MAX_VALUE, "8~12", "2~4");
     }
 
+    /** 10-27 P1a:分节档位上限(供写作简报投影裁剪超档蓝图)。 */
+    @Test
+    void maxSections_取档位右端且不抛() {
+        assertEquals(5, LayoutRules.maxSections(null));      // null → 1500 → 3~5 → 5
+        assertEquals(3, LayoutRules.maxSections(800));
+        assertEquals(5, LayoutRules.maxSections(1500));
+        assertEquals(8, LayoutRules.maxSections(2500));
+        assertEquals(12, LayoutRules.maxSections(5000));
+    }
+
     @Test
     void normalizeTarget_默认档与显式值() {
         assertEquals(LayoutRules.DEFAULT_WORD_COUNT_TARGET, LayoutRules.normalizeTarget(null));

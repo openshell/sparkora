@@ -42,7 +42,7 @@ import static org.mockito.Mockito.when;
  * <p>覆盖:
  * <ul>
  *   <li>投影模式:每节仅注入该节 evidenceMap.entryKeys 对应条目,未映射条目的 value/claim 不进 prompt;</li>
- *   <li>MISSING 节追加不带数值的定性指令;</li>
+ *   <li>MISSING 节证据不足就不写/可跳过,禁止向读者交代缺口;</li>
  *   <li>评审门:startBatch 在蓝图缺失/REVIEWING → 409 且未 claim/未调 AI;CONFIRMED → 放行;</li>
  *   <li>白名单数值回查:蓝图未映射条目的数值进入正文 → version.factRisks 含 high。</li>
  * </ul>
@@ -141,24 +141,75 @@ class DeepWriterServiceProjectionTest {
         // 未映射条目「续航 / 700km」一律不进 prompt
         assertFalse(prompt.contains("续航"), "未映射条目「续航」不得进 prompt");
         assertFalse(prompt.contains("700km"), "未映射条目的数值不得进 prompt");
-        // 逐节块头 + 蓝图论点
-        assertTrue(prompt.contains("## 价格定位"), "应含节标题");
-        assertTrue(prompt.contains("## 战略规划"), "应含节标题");
-        assertTrue(prompt.contains("价格有竞争力"), "应含本节论点");
+        // 逐节块头 + 蓝图论点(10-27:标题降级为「建议主题」并要求写作期改写)
+        assertFalse(prompt.contains("## "), "不得再以蓝图 heading 直接作小标题");
+        assertTrue(prompt.contains("第 1 节(建议主题:价格定位,需改写为面向读者的具体小标题,不得照抄)"), "应含节建议主题块");
+        assertTrue(prompt.contains("第 2 节(建议主题:战略规划,需改写为面向读者的具体小标题,不得照抄)"), "应含节建议主题块");
+        assertTrue(prompt.contains("本节要讲清:价格有竞争力"), "应含本节论点");
     }
 
+    /** 10-27-ai-flavor-writing R2:作者侧元数据一律不下发,只留「全文主张」与「本节要讲清」。 */
     @Test
-    void 投影_MISSING节追加定性指令() throws Exception {
+    void 投影_不含作者侧元数据且标题要求改写() throws Exception {
         when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
 
         String prompt = capturedUserPrompt();
 
-        assertTrue(prompt.contains("本节所需证据未在事实手册中：正文只能用不带具体数值的定性陈述,不得给出任何数字。"),
-                "MISSING 节应出现定性指令");
+        for (String leaked : new String[]{"本节角色", "叙述意图", "与全文关系", "读者切入", "写作蓝图"}) {
+            assertFalse(prompt.contains(leaked), "不得注入作者侧元数据: " + leaked);
+        }
+        assertTrue(prompt.contains("全文主张:价格与战略"), "thesis 以「全文主张」注入");
+        assertTrue(prompt.contains("需改写"), "应要求改写小标题");
+        assertTrue(prompt.contains("不得照抄"), "应禁止照抄建议主题");
+        assertTrue(prompt.contains("不得使用「边界」「还缺哪些数据」「不确定」「行动清单」「三种预算」等元叙述标题"),
+                "user 块也应禁止元叙述标题");
     }
 
     @Test
-    void 投影_PARTIAL节追加部分证据定性指令() throws Exception {
+    void 投影_MISSING节追加缺口禁写指令() throws Exception {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+
+        String prompt = capturedUserPrompt();
+
+        assertTrue(prompt.contains("本节证据不足:只写能定性说清的内容,不写数字;若没有可写内容,整节跳过,"
+                        + "不得用「资料未给出/待补齐/无法确认」凑节。"),
+                "MISSING 节应出现「证据不足可跳过/不得凑节」指令");
+        assertFalse(prompt.contains("定性陈述"), "不得再用「定性陈述」诱导缺口落正文");
+        assertTrue(prompt.contains("整节跳过"), "应允许跳过纯缺口节");
+    }
+
+    /**
+     * 10-27-ai-flavor-writing Addendum R9 / design D3b:claim 命中取证说明时不下发原文,
+     * 替换为中性写作指令;正常 claim 仍原样注入(过滤只作用于 claim,不影响 heading/coverage)。
+     */
+    @Test
+    void 投影_metaClaim被替换为中性指令() throws Exception {
+        ArticleBriefEntity b = brief();
+        b.setWritingBlueprint("{"
+                + "\"thesis\":\"价格\","
+                + "\"argumentStructure\":["
+                + "{\"sectionId\":\"S1\",\"heading\":\"价格定位\",\"claim\":\"目前能确认价格的只有两种版本,只能给出判断规则\"},"
+                + "{\"sectionId\":\"S2\",\"heading\":\"配置取舍\",\"claim\":\"高配更适合长途\"}"
+                + "],"
+                + "\"evidenceMap\":["
+                + "{\"sectionId\":\"S1\",\"entryKeys\":[\"价格\"],\"coverage\":\"COVERED\"},"
+                + "{\"sectionId\":\"S2\",\"entryKeys\":[\"续航\"],\"coverage\":\"COVERED\"}]}");
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(b);
+
+        String prompt = capturedUserPrompt();
+
+        assertFalse(prompt.contains("目前能确认价格的只有"), "取证说明 claim 不得原样下发");
+        assertFalse(prompt.contains("只能给出判断规则"), "取证说明 claim 不得原样下发");
+        assertTrue(prompt.contains("- 本节要讲清:本节只写有证据支撑的判断;"
+                        + "未覆盖的版本或参数不写,也不要解释为什么没写"),
+                "命中 claim 应替换为中性写作指令");
+        assertTrue(prompt.contains("- 本节要讲清:高配更适合长途"), "未命中的正常 claim 仍原样注入");
+        // 过滤不作用于 heading:建议主题逐字保留
+        assertTrue(prompt.contains("第 1 节(建议主题:价格定位"), "heading 不受 claim 过滤影响");
+    }
+
+    @Test
+    void 投影_PARTIAL节只写有证据部分() throws Exception {
         ArticleBriefEntity b = brief();
         b.setWritingBlueprint("{"
                 + "\"thesis\":\"价格\",\"audienceAngle\":\"购车者\","
@@ -168,8 +219,8 @@ class DeepWriterServiceProjectionTest {
 
         String prompt = capturedUserPrompt();
 
-        assertTrue(prompt.contains("本节所需证据仅部分在事实手册中：只有上方列出的证据可逐字引用数值,未列出的不得给出任何数字。"),
-                "PARTIAL 节应出现「仅部分证据」定性指令");
+        assertTrue(prompt.contains("本节只写有证据支撑的部分;未列出的内容不写,不得向读者解释缺口。"),
+                "PARTIAL 节应出现「只写有证据部分/不得解释缺口」指令");
         assertTrue(prompt.contains("价格 = 239900"), "PARTIAL 节仍注入已映射条目");
     }
 
@@ -228,6 +279,10 @@ class DeepWriterServiceProjectionTest {
 
         assertTrue(system.getValue().contains("蓝图未映射到本节的任何事实/数值不得出现"),
                 "system 应含蓝图硬约束");
+        assertTrue(system.getValue().contains("按顺序组织各节"), "system 应把结构所有权交回写作");
+        assertTrue(system.getValue().contains("禁止「边界」「还缺哪些数据」「不确定」「行动清单」「三种预算」等元叙述标题"),
+                "system 应禁止元叙述标题");
+        assertTrue(system.getValue().contains("证据不足就不写,必要时整节跳过"), "system 应禁止缺口落正文");
     }
 
     /** 无蓝图(降级模式)→ 仍注入整本手册(不崩,回归原有行为)。 */
@@ -300,6 +355,26 @@ class DeepWriterServiceProjectionTest {
         verify(statusService).claimDeepVersionsGenerating(eq(PROJECT_ID), any(), eq("生成版本"));
         verify(versionMapper).insert(any(ArticleVersionEntity.class));
         verify(statusService).advanceVersionsReady(PROJECT_ID, 501L, null);
+    }
+
+    // ==================== 10-27 P1a:写作档案 ====================
+
+    /** R11:投影模式下 writeProfile 落库含投影 stats 与实际 few-shot 套。 */
+    @Test
+    void 投影模式_writeProfile含stats与实际样本套() throws Exception {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+
+        service.write(PROJECT_ID, BRIEF_ID, "", "深度",
+                new WriteOptions(WriteOptions.MODE_COMPACT, true, WriteOptions.SET_B));
+
+        ArgumentCaptor<ArticleVersionEntity> v = ArgumentCaptor.forClass(ArticleVersionEntity.class);
+        verify(versionMapper).insert(v.capture());
+        String profile = v.getValue().getWriteProfile();
+        assertTrue(profile.contains("\"materialMode\":\"compact\""), "记录素材密度");
+        assertTrue(profile.contains("\"fewShotSet\":\"B\""), "记录实际样本套");
+        assertTrue(profile.contains("\"sourceSections\":2"), "记录源节数");
+        assertTrue(profile.contains("\"keptSections\":2"), "记录保留节数");
+        assertTrue(profile.contains("\"perSectionCap\":6"), "记录每节上限");
     }
 
     // ==================== 白名单数值回查 ====================

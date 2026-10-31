@@ -62,8 +62,28 @@ export const projectApi = {
   runDeep: (id, briefId) => http.post(`/projects/${id}/deep/run`, { briefId }),
   // S9 深度模式:批量生成深度正文(styleIds[] 一次提交,后端一次 claim + 后台逐风格生成,
   // 09-27-gen-async 异步化——毫秒级返回占位,前端靠轮询状态翻转刷新;timeout 收紧为默认量级)
-  generateDeep: (id, briefId, styleIds = []) =>
-    http.post(`/projects/${id}/deep/generate`, { briefId, styleIds }, { timeout: 30000 }),
+  // 10-27-ai-flavor-writing P1a(R11):writeOptions 可空;非空时透传
+  // {materialMode:"compact|standard|legacy", fewShot:boolean, fewShotSet:"auto|A|B"}。
+  // 仅非空才带字段,兼容旧调用方/旧后端(缺省=compact+fewShot+auto)。
+  generateDeep: (id, briefId, styleIds = [], writeOptions = null) => {
+    const body = { briefId, styleIds }
+    if (writeOptions) body.writeOptions = writeOptions
+    return http.post(`/projects/${id}/deep/generate`, body, { timeout: 30000 })
+  },
+  // 10-27 P1a:预览写作简报(只读,不落库)。body={briefId, writingBlueprint?, writeOptions?};
+  // writingBlueprint 可为未保存的编辑后蓝图(对象或 JSON 字符串);预览与写作共用同一 projector。
+  previewWriterBrief: (id, briefId, writingBlueprint = null, writeOptions = null) => {
+    const body = { briefId }
+    // 后端按字符串解析蓝图,对象在此统一序列化(避免 Map.toString 非 JSON)
+    if (writingBlueprint != null) {
+      body.writingBlueprint = typeof writingBlueprint === 'string'
+        ? writingBlueprint : JSON.stringify(writingBlueprint)
+    }
+    if (writeOptions) body.writeOptions = writeOptions
+    return http.post(`/projects/${id}/deep/write-brief/preview`, body, { timeout: 30000, skipGlobalErrorToast: true })
+  },
+  // 10-27 P1a:写作选项元信息(默认值/素材密度/每节上限/全局样本开关/可选套),供前端初始化设置
+  getWriteOptions: (id) => http.get(`/projects/${id}/deep/write-options`, { skipGlobalErrorToast: true }),
   // S9 深度模式:基于事实手册生成简报(自动生成失败后的手动重试;约十几秒,放宽超时)
   generateDeepBrief: (id, briefId) => http.post(`/projects/${id}/deep/brief`, { briefId }, { timeout: 120000 }),
   // 文章仿写(09-09-article-imitation):分析原文+风格推荐。09-27-gen-async 异步化:毫秒级返回占位,

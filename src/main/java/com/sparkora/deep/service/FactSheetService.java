@@ -66,12 +66,19 @@ public class FactSheetService {
         for (JsonNode note : notes) {
             JsonNode factsJson = note.path("factsJson").isMissingNode()
                     ? note.path("facts") : json.readTree(note.path("factsJson").asText("{}"));
-            // kind 继承「产出该 fact 的研究问题类型」:问题为背景/来龙去脉型 → background,否则 param
-            String kind = ResearchPlannerService.isBackgroundQuestion(note.path("question").asText(""))
-                    ? "background" : "param";
+            // kind 继承「产出该 fact 的研究问题类型」:问题为背景/来龙去脉型 → background;
+            // 10-27 P1a(R11):非背景题且有 value 时按值本身重算(含数字 → param,否则 background),
+            // 与写作简报投影共用 {@link FactKindRules},避免「41 条全部 param」照抄参数表。
+            boolean backgroundQuestion =
+                    ResearchPlannerService.isBackgroundQuestion(note.path("question").asText(""));
             for (JsonNode f : factsJson.path("facts")) {
                 String claim = f.path("claim").asText("").trim();
                 if (claim.isEmpty()) continue;
+                String value = f.path("value").asText("");
+                // 非背景题一律按值本身重算(与投影器同规则;value 空则回退 claim/key,不再一律 param)
+                String kind = backgroundQuestion
+                        ? "background"
+                        : FactKindRules.kindOf(claim, value);
                 facts.add(f);
                 kinds.add(kind);
             }

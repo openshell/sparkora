@@ -6,6 +6,7 @@ import com.sparkora.deep.search.WebSearchSnapshot;
 import com.sparkora.deep.service.BlueprintService;
 import com.sparkora.deep.service.DeepResearchService;
 import com.sparkora.deep.service.DeepWriterService;
+import com.sparkora.deep.service.WriteOptions;
 import com.sparkora.deep.service.ResearchPlannerService;
 import com.sparkora.deep.tool.SearxngSearchTool;
 import com.sparkora.deep.tool.SerperSearchTool;
@@ -17,6 +18,7 @@ import com.sparkora.service.SettingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -27,6 +29,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -215,7 +218,7 @@ class DeepControllerContractTest {
 
     @Test
     void generate_批量styleIds_委托startBatch并返回占位标记() throws Exception {
-        when(writerService.startBatch(eq(3L), eq(9L), eq(java.util.List.of(1L, 2L))))
+        when(writerService.startBatch(eq(3L), eq(9L), eq(java.util.List.of(1L, 2L)), any(WriteOptions.class)))
                 .thenReturn(Map.of("status", "GENERATING_VERSIONS", "styleCount", 2));
 
         mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
@@ -230,29 +233,29 @@ class DeepControllerContractTest {
 
     @Test
     void generate_单styleId兼容_数组化委托() throws Exception {
-        when(writerService.startBatch(eq(3L), eq(9L), eq(java.util.List.of(5L))))
+        when(writerService.startBatch(eq(3L), eq(9L), eq(java.util.List.of(5L)), any(WriteOptions.class)))
                 .thenReturn(Map.of("status", "GENERATING_VERSIONS", "styleCount", 1));
 
         mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"briefId\":9,\"styleId\":5}"))
                 .andExpect(jsonPath("$.code").value(0));
-        verify(writerService).startBatch(eq(3L), eq(9L), eq(java.util.List.of(5L)));
+        verify(writerService).startBatch(eq(3L), eq(9L), eq(java.util.List.of(5L)), any(WriteOptions.class));
     }
 
     @Test
     void generate_旧stylePrompt兼容_走legacy入口() throws Exception {
-        when(writerService.startBatchLegacy(eq(3L), eq(9L), eq("语气活泼"), eq("活泼")))
+        when(writerService.startBatchLegacy(eq(3L), eq(9L), eq("语气活泼"), eq("活泼"), any(WriteOptions.class)))
                 .thenReturn(Map.of("status", "GENERATING_VERSIONS", "styleCount", 1));
 
         mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"briefId\":9,\"stylePrompt\":\"语气活泼\",\"styleName\":\"活泼\"}"))
                 .andExpect(jsonPath("$.code").value(0));
-        verify(writerService).startBatchLegacy(eq(3L), eq(9L), eq("语气活泼"), eq("活泼"));
+        verify(writerService).startBatchLegacy(eq(3L), eq(9L), eq("语气活泼"), eq("活泼"), any(WriteOptions.class));
     }
 
     @Test
     void generate_重复触发_409() throws Exception {
-        when(writerService.startBatch(any(), any(), any()))
+        when(writerService.startBatch(any(), any(), any(), any(WriteOptions.class)))
                 .thenThrow(new IllegalStateException("该项目正在生成中，请稍候（刷新页面可查看进度）"));
 
         mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
@@ -263,7 +266,7 @@ class DeepControllerContractTest {
 
     @Test
     void generate_风格查无_400() throws Exception {
-        when(writerService.startBatch(any(), any(), any()))
+        when(writerService.startBatch(any(), any(), any(), any(WriteOptions.class)))
                 .thenThrow(new IllegalArgumentException("风格不存在或已删除"));
 
         mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
@@ -275,7 +278,7 @@ class DeepControllerContractTest {
 
     @Test
     void generate_未预期异常_500() throws Exception {
-        when(writerService.startBatch(any(), any(), any()))
+        when(writerService.startBatch(any(), any(), any(), any(WriteOptions.class)))
                 .thenThrow(new RuntimeException("下游炸了"));
 
         mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
@@ -507,5 +510,81 @@ class DeepControllerContractTest {
         mvc.perform(get("/api/projects/3/deep/status").param("briefId", "9"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.stage").value("BLUEPRINT_REVIEW"));
+    }
+
+    // ==================== 10-27 P1a:写作选项 / 简报预览 ====================
+
+    @Test
+    void generate_带writeOptions_透传选项() throws Exception {
+        when(writerService.startBatch(eq(3L), eq(9L), eq(java.util.List.of(1L)), any(WriteOptions.class)))
+                .thenReturn(Map.of("status", "GENERATING_VERSIONS", "styleCount", 1));
+
+        mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"briefId\":9,\"styleIds\":[1],"
+                                + "\"writeOptions\":{\"materialMode\":\"standard\",\"fewShot\":false,\"fewShotSet\":\"B\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+
+        ArgumentCaptor<WriteOptions> opts = ArgumentCaptor.forClass(WriteOptions.class);
+        verify(writerService).startBatch(eq(3L), eq(9L), eq(java.util.List.of(1L)), opts.capture());
+        assertEquals("standard", opts.getValue().materialMode());
+        assertEquals(false, opts.getValue().fewShot());
+        assertEquals("B", opts.getValue().fewShotSet());
+    }
+
+    @Test
+    void generate_非法writeOptions_400且不调服务() throws Exception {
+        mvc.perform(post("/api/projects/3/deep/generate").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"briefId\":9,\"styleIds\":[1],\"writeOptions\":{\"materialMode\":\"dense\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verify(writerService, never()).startBatch(any(), any(), any(), any(WriteOptions.class));
+    }
+
+    @Test
+    void preview_成功_返回投影stats与fewShot() throws Exception {
+        when(writerService.previewWriterBrief(eq(3L), eq(9L), any(), any(WriteOptions.class)))
+                .thenReturn(Map.of(
+                        "thesis", "中心论点",
+                        "sections", java.util.List.of(),
+                        "stats", Map.of("keptSections", 2, "perSectionCap", 10),
+                        "warnings", java.util.List.of(),
+                        "fewShot", Map.of("enabled", true, "set", "auto")));
+
+        mvc.perform(post("/api/projects/3/deep/write-brief/preview").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"briefId\":9,\"writeOptions\":{\"materialMode\":\"standard\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.stats.keptSections").value(2))
+                .andExpect(jsonPath("$.data.stats.perSectionCap").value(10))
+                .andExpect(jsonPath("$.data.fewShot.set").value("auto"));
+
+        ArgumentCaptor<WriteOptions> opts = ArgumentCaptor.forClass(WriteOptions.class);
+        verify(writerService).previewWriterBrief(eq(3L), eq(9L), any(), opts.capture());
+        assertEquals("standard", opts.getValue().materialMode());
+    }
+
+    @Test
+    void preview_服务抛参数错误_400() throws Exception {
+        when(writerService.previewWriterBrief(any(), any(), any(), any(WriteOptions.class)))
+                .thenThrow(new IllegalArgumentException("写作蓝图尚未生成,无法预览写作简报"));
+
+        mvc.perform(post("/api/projects/3/deep/write-brief/preview").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"briefId\":9}"))
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
+    void writeOptions_返回默认值与上限() throws Exception {
+        mvc.perform(get("/api/projects/3/deep/write-options"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.defaults.materialMode").value("compact"))
+                .andExpect(jsonPath("$.data.defaults.fewShot").value(true))
+                .andExpect(jsonPath("$.data.defaults.fewShotSet").value("auto"))
+                .andExpect(jsonPath("$.data.caps.compact").value(6))
+                .andExpect(jsonPath("$.data.caps.standard").value(10))
+                .andExpect(jsonPath("$.data.fewShotAvailable").value(true))
+                .andExpect(jsonPath("$.data.fewShotSets[0]").value("auto"));
     }
 }

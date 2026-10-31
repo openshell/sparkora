@@ -25,7 +25,9 @@ import java.util.Map;
  * POST /deep/clarify/abort    C1 意图澄清对话:中止
  * POST /deep/blueprint/confirm C3 写作蓝图人工评审门:确认解锁写作(可传编辑后蓝图)
  * POST /deep/run              ③④ 并行研究+事实手册(异步,前端轮询 /deep/status)
- * POST /deep/generate         ⑤⑥ 深度写作+数值回查(批量异步:落版本,前端轮询状态翻转)
+ * POST /deep/generate         ⑤⑥ 深度写作+数值回查(批量异步:落版本,前端轮询状态翻转;可带 writeOptions)
+ * POST /deep/write-brief/preview  10-27 P1a 写作简报预览(只读,与写作共用投影器)
+ * GET  /deep/write-options        10-27 P1a 写作选项元信息(前端初始化设置)
  * GET  /deep/status           断点/进度查询(研究计划/逐 agent 状态/手册摘要)
  */
 @RestController
@@ -213,14 +215,17 @@ public class DeepController {
     public R<Map<String, Object>> generate(@PathVariable Long projectId, @RequestBody Map<String, Object> body) {
         try {
             Long briefId = Long.valueOf(String.valueOf(body.get("briefId")));
+            // 10-27 P1a(R11):可选生成选项(缺省 compact + fewShot + auto);非法值 → 400。
+            com.sparkora.deep.service.WriteOptions options =
+                    com.sparkora.deep.service.WriteOptions.fromMap(body.get("writeOptions"));
             List<Long> styleIds = parseStyleIds(body);
             if (!styleIds.isEmpty()) {
-                return R.ok(writerService.startBatch(projectId, briefId, styleIds));
+                return R.ok(writerService.startBatch(projectId, briefId, styleIds, options));
             }
             // deprecated:兼容旧前端(直接传风格画像字符串);新前端恒传 styleIds[]
             String stylePrompt = body.get("stylePrompt") == null ? "" : String.valueOf(body.get("stylePrompt"));
             String styleName = body.get("styleName") == null ? "" : String.valueOf(body.get("styleName"));
-            return R.ok(writerService.startBatchLegacy(projectId, briefId, stylePrompt, styleName));
+            return R.ok(writerService.startBatchLegacy(projectId, briefId, stylePrompt, styleName, options));
         } catch (IllegalArgumentException e) {
             return R.fail(400, e.getMessage());
         } catch (IllegalStateException e) {
@@ -249,6 +254,55 @@ public class DeepController {
             }
         }
         return ids;
+    }
+
+    // ==================== 10-27 P1a:写作简报预览 / 写作选项 ====================
+
+    /**
+     * 预览写作简报(只读,不落库):输入当前(可未保存)蓝图 + writeOptions,返回与写作同源的投影。
+     * body: {briefId, writingBlueprint?, writeOptions?};ADMIN/EDITOR/VIEWER 均可读;错误 400/404。
+     */
+    @PostMapping("/write-brief/preview")
+    @PreAuthorize("hasAnyRole('ADMIN','EDITOR','VIEWER')")
+    public R<Map<String, Object>> previewWriterBrief(@PathVariable Long projectId,
+                                                     @RequestBody Map<String, Object> body) {
+        try {
+            Long briefId = Long.valueOf(String.valueOf(body.get("briefId")));
+            String writingBlueprint = body.get("writingBlueprint") == null
+                    ? null : String.valueOf(body.get("writingBlueprint"));
+            com.sparkora.deep.service.WriteOptions options =
+                    com.sparkora.deep.service.WriteOptions.fromMap(body.get("writeOptions"));
+            return R.ok(writerService.previewWriterBrief(projectId, briefId, writingBlueprint, options));
+        } catch (IllegalArgumentException e) {
+            return R.fail(400, e.getMessage());
+        } catch (Exception e) {
+            return R.fail(500, "写作简报预览失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 写作选项元信息(前端初始化设置):默认值 / 可选素材密度 / 每节事实上限 / 全局样本开关 / 可选套。
+     */
+    @GetMapping("/write-options")
+    @PreAuthorize("hasAnyRole('ADMIN','EDITOR','VIEWER')")
+    public R<Map<String, Object>> writeOptions(@PathVariable Long projectId) {
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        defaults.put("materialMode", com.sparkora.deep.service.WriteOptions.MODE_COMPACT);
+        defaults.put("fewShot", true);
+        defaults.put("fewShotSet", com.sparkora.deep.service.WriteOptions.SET_AUTO);
+        Map<String, Object> caps = new LinkedHashMap<>();
+        caps.put("compact", com.sparkora.deep.service.WriterBriefProjector.CAP_COMPACT);
+        caps.put("standard", com.sparkora.deep.service.WriterBriefProjector.CAP_STANDARD);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("defaults", defaults);
+        // legacy 仅作后端回滚入口,不在 UI 暴露
+        out.put("materialModes", List.of(com.sparkora.deep.service.WriteOptions.MODE_COMPACT,
+                com.sparkora.deep.service.WriteOptions.MODE_STANDARD));
+        out.put("caps", caps);
+        out.put("fewShotAvailable", deepProps.isFewshotEnabled());
+        out.put("fewShotSets", List.of(com.sparkora.deep.service.WriteOptions.SET_AUTO,
+                com.sparkora.deep.service.WriteOptions.SET_A, com.sparkora.deep.service.WriteOptions.SET_B));
+        return R.ok(out);
     }
 
     /** 基于事实手册生成简报(手动重试入口;研究完成后后端也会自动触发一次)。body: {briefId}。 */

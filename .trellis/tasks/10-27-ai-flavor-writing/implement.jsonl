@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/ai-rag-guidelines.md", "reason": "Prompt 资产化/模板渲染/结构化输出与正文数值回查契约"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验证不改生产数据、不可逆副作用隔离"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "新增共享 prose-rules 模板前先复用现有 reader-rules/style-enforce 范式"}
+{"file": "docs/spec/brief-generation.md", "reason": "深度写作投影模式/元话语三层防线权威契约"}
+{"file": ".trellis/tasks/10-27-ai-flavor-writing/prd.md", "reason": "需求与验收口径"}
+{"file": ".trellis/tasks/10-27-ai-flavor-writing/design.md", "reason": "prompt 与注入内容的具体设计"}
+{"file": ".trellis/tasks/10-27-ai-flavor-writing/implement.md", "reason": "实施步骤与验证命令"}

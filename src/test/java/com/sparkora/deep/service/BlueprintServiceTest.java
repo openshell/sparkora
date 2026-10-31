@@ -199,9 +199,38 @@ class BlueprintServiceTest {
         assertTrue(prompt.contains("内容描述:围绕第2000座闪充站落成写一篇"));
         assertTrue(prompt.contains("目标读者:汽车行业分析师"));
         assertTrue(prompt.contains("目标字数:2400"));
+        assertTrue(prompt.contains("目标分节数:5~8"), "分节档位与写作期同源注入");
         assertTrue(prompt.contains("介绍闪充站意义"), "TaskBrief 注入");
         assertTrue(prompt.contains("假设A:换电将让位于闪充"), "研究假设注入");
+        assertTrue(prompt.contains("不得在 heading/claim 中出现「假设/证实/推翻」等研究用语"),
+                "研究假设只用于选题判断");
+        assertFalse(prompt.contains("证实或推翻"), "不得要求 heading 回应研究假设");
         assertTrue(prompt.contains("年内建成2万座"), "事实手册注入");
+    }
+
+    /** 10-27-ai-flavor-writing R3/R4/R5:蓝图 system 含分节档位、heading 去元叙述、缺口不落正文。 */
+    @Test
+    void systemPrompt_含分节档位且禁元叙述标题与研究用语() {
+        stubHappy(BLUEPRINT_JSON);
+
+        service.generate(PROJECT_ID, BRIEF_ID);
+
+        ArgumentCaptor<String> sys = ArgumentCaptor.forClass(String.class);
+        verify(aiClient).structured(sys.capture(), anyString(), eq(8192), eq(BlueprintDto.class));
+        String system = sys.getValue();
+        assertTrue(system.contains("目标分节数:5~8"), "system 应含目标分节档位");
+        assertTrue(system.contains("节数以该档位为准"), "分节数以 LayoutRules 档位为准");
+        assertTrue(system.contains("不得使用「边界/还缺哪些数据/不确定/行动清单/三种预算」等元叙述标题"),
+                "heading 禁元叙述标题");
+        assertTrue(system.contains("不得以交代数据缺口单设一节(缺口只写 gaps)"), "缺口只进 gaps");
+        assertTrue(system.contains("claim 与 heading 同强度"), "claim 规则与 heading 同强度");
+        assertTrue(system.contains("取证说明"), "claim 禁取证说明");
+        assertTrue(system.contains("证据不足时换成可证实的论点,或省略该节"), "证据不足时换论点或省略该节");
+        assertTrue(system.contains("不得写成免责声明"), "COUNTER 去免责声明化");
+        assertTrue(system.contains("不写「行动清单/三种预算/给读者的建议」模板"), "CONCLUSION 去模板化");
+        assertTrue(system.contains("手册未覆盖的内容不写"), "缺口不落正文");
+        assertFalse(system.contains("证实或推翻"), "不得要求 heading 回应研究假设");
+        assertFalse(system.contains("资料未给出"), "不得要求以「资料未给出」表述缺口");
     }
 
     // ==================== 提额重试 ====================

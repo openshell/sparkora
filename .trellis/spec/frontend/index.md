@@ -639,3 +639,56 @@ await bydApi.createJob(projectId, {
 - 只反解 UI 自己能生成的常见形态；无法识别的历史值**不得展示原始表达式**，回退到默认计划 + `unparsed:true` + 明确提示「原为自定义计划，保存后按所选计划执行」（不静默篡改，也不暴露 cron）。
 - 保存前给出可读预览（`describePlan` → 「每天 03:00 执行」），开关开启时校验计划完整，后端 `CronExpression.parse` 仍作最后防线。
 - 先例：`frontend/src/utils/carSyncSchedule.js` + `views/SettingsView.vue`；后端/schema 零改动。
+
+---
+
+## Scenario: 写作设置 / 预览 / 版本档案（10-27-ai-flavor-writing P1a）
+
+### 1. Scope / Trigger
+- Trigger: 修改「写作准备」预览、版本页写作设置、`writeProfile` 展示或可读性检查。
+
+### 2. Signatures
+```js
+useWriteOptions(projectId) -> {
+  options, meta, caps, perSectionCap, fewShotAvailable, materialModes,
+  fewShotSets, loaded, loading, loadMeta, setOptions
+}
+analyzeReadability(contentMd, factRisks) -> {
+  sections,bold,emdash,templateHits,metaHeadings,factRisks,issueCount,hasIssues
+}
+```
+
+### 3. Contracts
+- 默认 `{materialMode:'compact',fewShot:true,fewShotSet:'auto'}`；按项目存 `sessionStorage` key `sparkora:write-options:{projectId}`；`/deep/write-options` 失败保留默认值。
+- `fewShotAvailable=false` → 强制 `fewShot=false` 并禁用开关。
+- 预览抽屉把当前（可未保存）蓝图传给 `POST /deep/write-brief/preview`；只读，不写 brief/version。
+- 深度生成把 `writeOptions` 传给 `generateDeep`；仿写链路不展示设置、不带字段。
+- 版本卡解析 `writeProfile`（JSON 字符串，可能 null）：`去味 A · 精简` / `标准素材` / `旧投影` / `旧版`。
+- 可读性 chips 纯前端确定性统计（节数/加粗/破折号/模板词/元标题/事实风险），popover 只提示删除/改写，不自动改文；词表与后端 `prose-rules` / `META_SECTION` 同步。
+
+### 4. Validation & Error Matrix
+- `getWriteOptions` 失败 → 默认值，不阻断生成；预览失败 → `el-alert` + 重试。
+- `writeProfile` 畸形 → 档案标签「旧版」，可读性仍从正文计算。
+- 仿写版本不展示档案/设置。
+
+### 5. Good/Base/Bad Cases
+- Good：蓝图页摘要与版本页生成使用同一 `useWriteOptions` 状态；刷新后设置/档案仍在。
+- Base：旧版本 `writeProfile=null` 显示「旧版」；无命中显示「未发现明显模板句」。
+- Bad：版本页另写一套默认值导致摘要与生成不一致；把可读性命中自动改写正文。
+
+### 6. Tests Required
+- `npm run build`；可选 Playwright：打开预览抽屉、切换样本/密度、版本卡档案/可读性渲染。
+- 人工 1440/1280 走查不横向溢出。
+
+### 7. Wrong vs Correct
+#### Wrong
+```js
+// 生成时不带选项，或版本页/蓝图页各自维护默认值
+projectApi.generateDeep(id, briefId, styleIds)
+```
+#### Correct
+```js
+// 同一 composable + 透传；预览/生成口径一致
+const { options } = useWriteOptions(() => route.params.id)
+projectApi.generateDeep(id, briefId, styleIds, options.value)
+```

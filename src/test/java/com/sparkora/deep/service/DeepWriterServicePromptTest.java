@@ -147,8 +147,9 @@ class DeepWriterServicePromptTest {
         assertFalse(system.getValue().contains("背景素材"), "无 kind 不得出现分组铁律");
         // 其余铁律仍逐字保留(改造只动态化排版铁律「节数行」)
         assertTrue(system.getValue().contains("3. 结构清晰,用 Markdown;长度按用户需求。"), "铁律 1~3 不得变");
-        assertTrue(system.getValue().contains("关键数据、核心结论用 **加粗** 突出,每节至少一处;单段不超过 5 行,长段拆分。"),
-                "结尾排版铁律不得变");
+        assertTrue(system.getValue().contains("关键判断可用 **加粗** 强调,全文最多 4 处,不要每节都加;单段不超过 5 行,长段拆分;段落长短错落。"),
+                "结尾排版铁律按新契约(全文加粗上限/段落节奏)");
+        assertFalse(system.getValue().contains("每节至少一处"), "不得再要求每节加粗");
     }
 
     /** 有 kind → system prompt 增「参数事实/背景素材」分组铁律。 */
@@ -273,9 +274,9 @@ class DeepWriterServicePromptTest {
         assertTrue(system.getValue().contains("全文用 3~5 个「## 小标题」分节,每节 2~3 段"),
                 "1500 字应为 3~5 个 / 2~3 段");
         assertFalse(system.getValue().contains("2~4 个"), "不得再出现写死的 2~4");
-        // 动态化只替换「节数行」文案,与下一行之间仍为单个换行(不引入空行,与旧实现排版一致)
-        assertTrue(system.getValue().contains("段,禁止整篇无分节;\n关键数据、核心结论"),
-                "排版铁律两行间不得插入空行");
+        // 动态化只替换「节数行」文案,与下一行之间仍为单个换行(不引入空行)
+        assertTrue(system.getValue().contains("段,禁止整篇无分节;蓝图节次与本节数冲突时,以本节数为准,合并相近的节;\n关键判断可用"),
+                "排版铁律两行间不得插入空行,且含蓝图节次让位规则");
     }
 
     /** AC-02:目标 ≤800 → 2~3 个且每节 2~3 段。 */
@@ -496,7 +497,37 @@ class DeepWriterServicePromptTest {
         assertTrue(sys.contains("1. 正文中出现的所有具体数值(价格/尺寸/续航/百分比等)必须逐字出自下方事实手册,禁止改写/换算/推算。"));
         assertTrue(sys.contains("2. 手册未覆盖的参数,用定性表述,不得给出具体数值。"));
         assertTrue(sys.contains("3. 结构清晰,用 Markdown;长度按用户需求。"));
-        assertTrue(sys.contains("关键数据、核心结论用 **加粗** 突出,每节至少一处;单段不超过 5 行,长段拆分。"));
+        assertTrue(sys.contains("关键判断可用 **加粗** 强调,全文最多 4 处,不要每节都加;单段不超过 5 行,长段拆分;段落长短错落。"));
+    }
+
+    /**
+     * 10-27-ai-flavor-writing R1:system 注入 shared/prose-rules.st 人味铁律
+     * (禁元叙述 / 禁模板句 / 全文加粗最多 4 处),且排版铁律不再要求每节加粗。
+     */
+    @Test
+    void systemPrompt含人味铁律且不再要求每节加粗() throws Exception {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+        service.write(PROJECT_ID, BRIEF_ID, "", "深度");
+        ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
+        verify(aiClient).chat(system.capture(), anyString(), eq(4096));
+        String sys = system.getValue();
+
+        assertTrue(sys.contains("人味铁律"), "应注入人味铁律块");
+        assertTrue(sys.contains("禁元叙述"), "应禁元叙述");
+        assertTrue(sys.contains("禁模板句"), "应禁模板句");
+        assertTrue(sys.contains("全文加粗最多 4 处"), "应限制全文加粗处数");
+        assertTrue(sys.contains("破折号全文最多 2 处"), "应限制破折号数量");
+        // Addendum R9:禁信息状态交代与「而不是/A,不是B」对仗模板
+        assertTrue(sys.contains("禁止交代信息状态"), "应禁止交代信息状态");
+        assertTrue(sys.contains("目前能确认"), "应点名「目前能确认」式信息状态");
+        assertTrue(sys.contains("只能给出判断规则"), "应点名「只能给出判断规则」式信息状态");
+        assertTrue(sys.contains("站不住"), "应点名「站不住」式信息状态");
+        assertTrue(sys.contains("而不是、A,不是B"), "模板句应覆盖「而不是/A,不是B」对仗变体");
+        assertTrue(sys.contains("不得换算成「万/约/左右」"), "价格/参数不得换算成万或约数");
+        assertTrue(sys.contains("不得自造区间"), "不得自造价格区间");
+        assertFalse(sys.contains("每节至少一处"), "不得再要求每节加粗");
+        // 注入顺序:reader-rules 之后、投影硬约束之前
+        assertTrue(sys.indexOf("读者视角铁律") < sys.indexOf("人味铁律"), "人味铁律应在读者铁律之后");
     }
 
     /** AC6:落库正文 = 清洗后正文(泄漏句消失、正常句保留、字数按清洗后计)。 */
@@ -654,5 +685,89 @@ class DeepWriterServicePromptTest {
                 "建成12000000座。",
                 "{\"entries\":[{\"key\":\"数量\",\"value\":\"1200万\"}]}").isEmpty(),
                 "12000000 与 1200万 归一后等价,不得误报");
+    }
+
+    // ==================== 10-27 P1(R10/design D8):few-shot 语感样本 ====================
+
+    private static int count(String s, String sub) {
+        int c = 0, i = 0;
+        while ((i = s.indexOf(sub, i)) >= 0) { c++; i += sub.length(); }
+        return c;
+    }
+
+    /**
+     * R10:system 恰好注入一套样本,顺序 layout → few-shot → reader-rules → prose-rules;
+     * auto 默认(空风格按「深度」哈希)落在 A/B 之一。
+     */
+    @Test
+    void fewshot_恰好一套且顺序正确() throws Exception {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+        service.write(PROJECT_ID, BRIEF_ID, "", "深度");
+        ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
+        verify(aiClient).chat(system.capture(), anyString(), eq(4096));
+        String sys = system.getValue();
+
+        assertEquals(1, count(sys, "语感样本("), "system 恰好注入一套样本");
+        assertTrue(sys.contains("只学语气"), "样本应声明只学语气");
+        assertTrue(sys.contains("不得复用"), "样本应禁止复用事实/数字/比喻/专有名词");
+        // 顺序:排版铁律 → 语感样本 → 读者铁律 → 人味铁律
+        int layout = sys.indexOf("关键判断可用 **加粗** 强调");
+        int fewshot = sys.indexOf("语感样本(");
+        int reader = sys.indexOf("读者视角铁律");
+        int prose = sys.indexOf("人味铁律");
+        assertTrue(layout > 0 && layout < fewshot, "few-shot 应在排版铁律之后");
+        assertTrue(fewshot < reader, "few-shot 应在读者铁律之前");
+        assertTrue(reader < prose, "读者铁律在人味铁律之前");
+    }
+
+    /** R10:显式 B → 注入 B 套(租房题材);全局开关关闭 → 不注入任何样本。 */
+    @Test
+    void fewshot_显式B套与全局关闭() throws Exception {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+        service.write(PROJECT_ID, BRIEF_ID, "", "深度",
+                new WriteOptions(WriteOptions.MODE_COMPACT, true, WriteOptions.SET_B));
+        ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
+        verify(aiClient).chat(system.capture(), anyString(), eq(4096));
+        assertTrue(system.getValue().contains("租房的关键在于地段"), "显式 B 应注入 B 套样本");
+        assertFalse(system.getValue().contains("咖啡机"), "显式 B 不得混入 A 套");
+
+        com.sparkora.config.DeepProperties props = new com.sparkora.config.DeepProperties();
+        props.setFewshotEnabled(false);
+        service.setDeepProperties(props);
+        org.mockito.Mockito.clearInvocations(aiClient);
+        service.write(PROJECT_ID, BRIEF_ID, "", "深度",
+                new WriteOptions(WriteOptions.MODE_COMPACT, true, WriteOptions.SET_A));
+        verify(aiClient).chat(system.capture(), anyString(), eq(4096));
+        assertFalse(system.getValue().contains("语感样本"), "全局开关关闭时不得注入样本");
+    }
+
+    /** R10:auto 按 styleName|stylePrompt 稳定轮换(同输入同套)。 */
+    @Test
+    void fewshot_auto按风格稳定轮换() {
+        WriteOptions auto = new WriteOptions(WriteOptions.MODE_COMPACT, true, WriteOptions.SET_AUTO);
+        String first = DeepWriterService.resolveFewShotSet(auto, "正式", "语气正式");
+        String again = DeepWriterService.resolveFewShotSet(auto, "正式", "语气正式");
+        assertEquals(first, again, "同一风格应稳定命中同一套");
+        assertTrue(WriteOptions.SET_A.equals(first) || WriteOptions.SET_B.equals(first));
+        assertEquals(WriteOptions.SET_B, DeepWriterService.resolveFewShotSet(
+                new WriteOptions(WriteOptions.MODE_COMPACT, true, WriteOptions.SET_B), "正式", "语气正式"),
+                "显式 B 覆盖哈希");
+    }
+
+    /** R11:写作档案落库含 options/stats/实际 few-shot 套(无蓝图时 stats 全 0,仍记录选项)。 */
+    @Test
+    void writeProfile_无蓝图时记录选项与零stats() throws Exception {
+        when(briefMapper.selectById(BRIEF_ID)).thenReturn(brief());
+        service.write(PROJECT_ID, BRIEF_ID, "", "深度",
+                new WriteOptions(WriteOptions.MODE_STANDARD, true, WriteOptions.SET_B));
+
+        ArgumentCaptor<ArticleVersionEntity> v = ArgumentCaptor.forClass(ArticleVersionEntity.class);
+        verify(versionMapper).insert(v.capture());
+        String profile = v.getValue().getWriteProfile();
+        assertTrue(profile.contains("\"materialMode\":\"standard\""), "档案记录素材密度");
+        assertTrue(profile.contains("\"fewShot\":true"), "档案记录 few-shot 开关");
+        assertTrue(profile.contains("\"fewShotSet\":\"B\""), "档案记录实际样本套");
+        assertTrue(profile.contains("\"stats\":{"), "档案含 stats");
+        assertTrue(profile.contains("\"sourceSections\":0"), "无蓝图 stats 全 0");
     }
 }
