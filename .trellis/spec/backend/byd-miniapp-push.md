@@ -9,6 +9,7 @@
 - `byd_miniapp`：比亚迪王朝小程序，图片/视频先进入 Sparkora BYD 暂存，再由本机 Agent 上传比亚迪 CDN。
 - 所有用户侧 BYD 接口（`state`、`createJob`、`getJob`、媒体接口）必须校验 `project.channel == byd_miniapp`；`gzh` 返回中文 400。
 - 不得用 `gzh` 的 `VERSIONS_READY` / `PUBLISHED_DRAFT` 状态作为 BYD 放行条件。
+- `byd_miniapp` 创建时 `topic` 必填（项目名），并以同一名称写入初始草稿版本 `title`；之后编辑标题不回写项目名。该规则只影响创建接口，不改推送 payload。
 
 ## 2. 正文媒体 token
 

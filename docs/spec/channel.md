@@ -47,7 +47,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 ```
 
 - 存量项目自动 `gzh`，行为不变；无需回填。
-- `byd_miniapp` 项目**创建即建空草稿版本**（`title=""`、`content_md=""`），`current_version_id` 指向该版本——方式一（自由手写）从空版本开始。
+- `byd_miniapp` 项目**创建时必须填写项目名**（`topic`，去首尾空白后保存），并以同一项目名创建初始空草稿版本（`title=<项目名>`、`content_md=""`、`word_count=0`），`current_version_id` 指向该版本——方式一（自由手写）从空正文开始，但文章标题已有初值。之后在编辑步修改标题不会回写项目名。
 - 小程序推送结果继续写既有 `byd_dynasty_*` 列（10-16 已隔离），与公众号 `publish_*` / `published_at` 互不相扰。
 - 小程序编辑保存正文只写版本表（不改项目 `status`），因此仅 `channel == byd_miniapp` 且「有当前版本 + 正文非空 + Agent 在线/预检通过」时可推送；`gzh` 不得进入 BYD 接口，公众号项目仍按原状态机要求版本就绪。
 
@@ -57,7 +57,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 
 | 方法 | 路径 | 权限 | 请求 | 响应/说明 |
 |---|---|---|---|---|
-| POST | `/api/projects` | ADMIN/EDITOR | `ProjectRequest` + `channel`（可选，缺省 `gzh`；只允许 `gzh`/`byd_miniapp`） | `R<Long>` 项目 id。`gzh`：`topic` 必填、仿写约束生效；`byd_miniapp`：`topic` 可空、忽略仿写参数，创建后立即建空草稿版本 |
+| POST | `/api/projects` | ADMIN/EDITOR | `ProjectRequest` + `channel`（可选，缺省 `gzh`；只允许 `gzh`/`byd_miniapp`） | `R<Long>` 项目 id。`gzh`：`topic` 必填、仿写约束生效；`byd_miniapp`：`topic` 必填（**项目名**，空/纯空白 → `R.fail(400,"项目名不能为空")`），忽略仿写参数；创建后用项目名写入初始草稿版本 `title` 并指向 `current_version_id` |
 | POST | `/api/projects/{id}/byd-dynasty/generate` | ADMIN/EDITOR | `{activityBrief ≤20000, personalInfo ≤5000}`，均必填 | `{started:true, status:"GENERATING_VERSIONS"}`；非小程序项目/字段缺失/生成中 → `R.fail(400)` 中文原因 |
 | GET | `/api/projects/{id}/byd-dynasty/generate-state` | 三角色 | — | `{generating, lastError?, currentVersionId}`；生成完成后 `currentVersionId` 指向新版本 |
 | POST | `/api/projects/{id}/byd-dynasty/preview` | 三角色 | `{title?, contentMd?}`（两字段均可空） | `{title, blocks[]}`。`blocks` 为 `{type:"text",text}` / `{type:"image",mediaId}`（BYD token）/ `{type:"image",url}`（历史 http 图）/ `{type:"video",mediaId}`；**直接调用 `BydDynastyPlainTextRenderer.compile/renderInline`，与推送同源**；只读零副作用（不落库、不延长媒体、不建任务）；空白标题 → `无标题`，空正文 → 空 blocks；`gzh` 项目、`sparkora-img:`、损坏媒体地址 → 中文 400 |
@@ -112,7 +112,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 
 ### 3.3 其它入口
 
-- `ProjectEdit.vue`：顶部「发布渠道」单选（默认公众号）；选小程序隐藏公众号生成参数区，创建后直达 `/byd-editor`。
+- `ProjectEdit.vue`：顶部「发布渠道」单选（默认公众号）；选小程序隐藏公众号生成参数区，改为展示必填「项目名」输入，创建后直达 `/byd-editor`。项目名写入项目 `topic` 与初始版本 `title`，后续标题可独立修改。
 - `ProjectList.vue`：小程序项目显示「王朝小程序」标签；空主题兜底「未命名小程序文章」。
 
 ---
@@ -131,6 +131,8 @@ CREATE TABLE sparkora_byd_dynasty_media (
 - [x] 推送门禁：`byd_miniapp` 项目 DRAFT 状态（手动编辑路径）可直接建推送任务；`gzh` 项目仍要求 `VERSIONS_READY`（单测锁定）。
 - [x] `mvn test` 用例全绿；`npm run build` 通过。
 - [x] 10-27 编辑步草稿预览：预览接口与推送同源 renderer、媒体内容接口鉴权/渠道/READY 门禁、双栏实时预览与错误保留单测通过（`BydDynastyPreviewServiceTest` 5 + `BydDynastyMediaServiceTest` 16；全量 1355 tests 全绿；`npm run build` 通过）。
+- [x] 11-04 创建项目必填项目名：`POST /api/projects` 对 `byd_miniapp` 空/纯空白 `topic` 返回中文 400「项目名不能为空」，合法项目名（Unicode trim）写入 `topic` 与初始版本 `title`；`gzh` 空主题文案/写入不变；`ArticleProjectControllerCreateTest` 6 用例 + 全量 1400 tests 全绿，`npm run build` 通过。
+- [ ] 11-04 创建页/编辑步浏览器真机验收（留空拦截 → 填名创建 → 编辑标题显示项目名）→ 留用户联调确认。
 - [ ] 10-27 预览浏览器真机验收（编辑 → 图片/视频 token → 预览消息流）→ 留用户联调确认。
 - [ ] 前端浏览器真机验收（建 byd 项目 → 编辑 → 生成/跳过 → 推送面板）→ 留用户联调确认。
 - [ ] 10-20 媒体修复待实施：BYD 图片/视频不进入七牛；图片 sibling、视频 `attachment|mediapreview|duration`、草稿无 `materials`/`surfacePlot`；`gzh` 调用 BYD 用户侧接口均 400。

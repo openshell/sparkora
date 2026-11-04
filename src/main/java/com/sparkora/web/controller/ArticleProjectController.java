@@ -93,9 +93,13 @@ public class ArticleProjectController {
             return R.fail(400, "渠道仅支持 gzh(公众号)或 byd_miniapp(王朝小程序)");
         }
         boolean byd = CHANNEL_BYD_MINIAPP.equals(channel);
-        // 公众号沿用 topic 必填(原 @NotBlank 语义);小程序允许空主题,从空草稿开始自由编辑。
-        if (!byd && (req.getTopic() == null || req.getTopic().isBlank())) {
-            return R.fail(400, "主题不能为空");
+        // 11-04:创建期 topic 双渠道必填。公众号仍叫「主题」;小程序叫「项目名」,
+        // 去首尾空白后同时写入项目 topic 与初始空草稿版本标题(此后二者各自独立)。
+        // 用 strip()/isBlank() 而非 trim()/isEmpty():后者只认 ASCII 空白,全角空格等
+        // 「纯空白」会漏过;isBlank 同时保持公众号原有的空白判定语义不变。
+        String projectName = req.getTopic() == null ? "" : req.getTopic().strip();
+        if (projectName.isBlank()) {
+            return R.fail(400, byd ? "项目名不能为空" : "主题不能为空");
         }
         // 文章仿写(09-09-article-imitation)仅公众号渠道适用;小程序渠道忽略该组参数,固定按主题创作落库。
         String genSource = "TOPIC";
@@ -112,8 +116,8 @@ public class ArticleProjectController {
         CurrentUser cu = SecurityUtil.require();
         LocalDateTime now = LocalDateTime.now();
         ArticleProjectEntity e = new ArticleProjectEntity();
-        // topic 列 NOT NULL:小程序空主题落空串,不落 null。
-        e.setTopic(byd ? blankToEmpty(req.getTopic()) : req.getTopic());
+        // topic 列 NOT NULL:小程序项目名使用 strip 后值;公众号保持原始输入语义不变。
+        e.setTopic(byd ? projectName : req.getTopic());
         e.setChannel(channel);
         e.setAudience(req.getAudience());
         e.setWordCountTarget(req.getWordCountTarget());
@@ -131,10 +135,11 @@ public class ArticleProjectController {
 
         if (byd) {
             // 方式一(自由编辑器)从空草稿版本直接开始:创建即建 version 行并指向 current_version_id。
+            // 版本标题取创建时的项目名(同源一次性);正文为空,之后标题在编辑步独立维护。
             // 不走 ProjectStatusService(非状态机转换,与项目 insert 同属创建期初始化)。
             ArticleVersionEntity v = new ArticleVersionEntity();
             v.setProjectId(e.getId());
-            v.setTitle("");
+            v.setTitle(projectName);
             v.setContentMd("");
             v.setWordCount(0);
             v.setCreatedAt(LocalDateTime.now());
@@ -166,7 +171,8 @@ public class ArticleProjectController {
         ArticleProjectEntity e = mapper.selectById(id);
         if (e == null) return R.fail(404, "项目不存在");
         boolean byd = CHANNEL_BYD_MINIAPP.equals(e.getChannel());
-        // 公众号渠道保持 topic 必填(原 @NotBlank 语义);小程序允许空主题。
+        // 公众号渠道保持 topic 必填(原 @NotBlank 语义);小程序编辑路径沿用既有宽松语义(本次不改)。
+        // 创建期的小程序项目名必填校验只在 create 生效,存量空主题项目仍可正常编辑。
         if (!byd && (req.getTopic() == null || req.getTopic().isBlank())) {
             return R.fail(400, "主题不能为空");
         }

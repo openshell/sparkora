@@ -6,9 +6,10 @@ import lombok.Data;
 /**
  * 新建/编辑创作任务请求。
  *
- * <p>topic 的必填性按渠道区分(10-19-channel-editor-publish):公众号 gzh 仍必填,
- * 王朝小程序 byd_miniapp 允许空(方式一从空草稿开始自由编辑),因此不在 DTO 上写
- * {@code @NotBlank},由控制器按项目渠道显式校验并返回等价中文提示。</p>
+ * <p>topic 的必填性按渠道区分(10-19-channel-editor-publish,11-04 收紧):创建时公众号 gzh
+ * 必填「主题」,王朝小程序 byd_miniapp 必填「项目名」(同时写入初始草稿版本标题);
+ * 编辑路径(PUT)保持既有宽松语义。因此不在 DTO 上写 {@code @NotBlank},
+ * 由控制器按项目渠道显式校验并返回等价中文提示。</p>
  */
 @Data
 public class ProjectRequest {

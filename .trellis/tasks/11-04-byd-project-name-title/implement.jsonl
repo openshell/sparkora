@@ -1,0 +1,5 @@
+{"file":"docs/spec/channel.md","reason":"王朝小程序渠道创建、三步工作台与接口契约的权威文档"}
+{"file":"docs/spec/project-lifecycle.md","reason":"项目创建接口、topic 字段与列表展示的既有语义"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"R<T> 中文 400 错误映射与控制器异常约定"}
+{"file":".trellis/spec/frontend/index.md","reason":"Element Plus 表单校验、Enter 提交 IME 安全与页面样式约定"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"前端 topic → 后端项目/版本写入的跨层字段一致性检查"}

@@ -119,13 +119,21 @@
         <div class="sec-head">
           <span class="sec-index">01</span>
           <div class="sec-title">
-            <div class="sec-name">从空草稿开始</div>
-            <div class="sec-desc">创建后直接进入编辑步，可手写正文+配图，也可先去「生成」步用官方活动发文让 AI 起草</div>
+            <div class="sec-name">项目信息</div>
+            <div class="sec-desc">项目名用于项目列表展示，并作为初始文章标题；创建后标题可在编辑步独立修改</div>
           </div>
         </div>
+        <el-form-item prop="topic" class="topic-item">
+          <template #label>
+            <span>项目名 <span class="req-mark">必填</span></span>
+          </template>
+          <el-input v-model="form.topic" maxlength="200" show-word-limit size="large" @keydown.enter="onEnterSubmit"
+                    placeholder="如：王朝新车主的第一次自驾" />
+          <div class="form-tip">创建后直接进入编辑步，可继续修改文章标题与正文；项目名仍用于项目列表。</div>
+        </el-form-item>
         <p class="form-tip">
-          小程序内容面向比亚迪车友社区，按消息流转义，不套用公众号排版主题；标题与正文都在编辑步维护，
-          完成后到推送步由本机 Windows Agent 写入王朝小程序草稿箱。
+          小程序内容面向比亚迪车友社区，按消息流转义，不套用公众号排版主题；创建后可直接手写正文+配图，
+          也可先去「生成」步用官方活动发文让 AI 起草，完成后到推送步由本机 Windows Agent 写入王朝小程序草稿箱。
         </p>
       </section>
 
@@ -155,20 +163,27 @@ const saving = ref(false)    // 仅存草稿
 const form = reactive({ channel: 'gzh', genSource: 'TOPIC', topic: '', audience: '', wordCountTarget: 1500, contentDescription: '', imitationText: '' })
 const isImitation = computed(() => form.genSource === 'IMITATION')
 const isByd = computed(() => form.channel === 'byd_miniapp')
-// 公众号主题必填、小程序允许空主题；仿写校验仅对公众号生效
-const rules = computed(() => ({
-  topic: isByd.value
-    ? []
-    : [{ required: true, message: isImitation.value ? '请输入任务名' : '请输入主题', trigger: 'blur' }],
-  imitationText: [{
-    required: true, trigger: 'blur',
-    validator: (rule, value, cb) => {
-      if (isByd.value || !isImitation.value) return cb()
-      if (!value || !value.trim()) return cb(new Error('请粘贴参考原文'))
-      cb()
-    }
-  }]
-}))
+// 11-04：创建期项目名/主题双渠道必填（小程序项目名同时写入初始版本标题）；
+// 小程序额外拦截纯空白，公众号文案与既有行为保持不变。
+const rules = computed(() => {
+  const topicRule = {
+    required: true,
+    trigger: 'blur',
+    message: isByd.value ? '请输入项目名' : (isImitation.value ? '请输入任务名' : '请输入主题')
+  }
+  if (isByd.value) topicRule.whitespace = true
+  return {
+    topic: [topicRule],
+    imitationText: [{
+      required: true, trigger: 'blur',
+      validator: (rule, value, cb) => {
+        if (isByd.value || !isImitation.value) return cb()
+        if (!value || !value.trim()) return cb(new Error('请粘贴参考原文'))
+        cb()
+      }
+    }]
+  }
+})
 
 // 切回主题创作时清掉原文,避免残留文本被误提交(后端对 TOPIC 强制忽略,这里做 UI 一致性)
 watch(isImitation, (v) => { if (!v) form.imitationText = '' })
@@ -177,7 +192,7 @@ watch(isImitation, (v) => { if (!v) form.imitationText = '' })
 
 const doSave = async () => {
   await formRef.value.validate()
-  // 小程序渠道只提交渠道与（可空的）主题，公众号生成参数一概不带；
+  // 小程序渠道只提交渠道与项目名（topic），公众号生成参数一概不带；
   // 公众号渠道保持原提交形态（genSource 仅仿写时提交，主题创作由后端缺省 TOPIC）。
   const payload = { channel: form.channel }
   if (isByd.value) {
