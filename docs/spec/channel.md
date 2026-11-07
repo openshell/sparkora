@@ -48,6 +48,7 @@ CREATE TABLE sparkora_byd_dynasty_media (
 
 - 存量项目自动 `gzh`，行为不变；无需回填。
 - `byd_miniapp` 项目**创建时必须填写项目名**（`topic`，去首尾空白后保存），并以同一项目名创建初始空草稿版本（`title=<项目名>`、`content_md=""`、`word_count=0`），`current_version_id` 指向该版本——方式一（自由手写）从空正文开始，但文章标题已有初值。之后在编辑步修改标题不会回写项目名。
+- **标题长度（11-07 起）**：`byd_miniapp` 的项目名、版本标题、推送前清洗后的最终标题统一限制为 **5-25 个 Unicode 字符**（`strip()` 后按 code point 计数，emoji 算 1）；`gzh` 仍为 200 字上限。存量超范围标题可打开，但保存标题/推送前需修正。
 - 小程序推送结果继续写既有 `byd_dynasty_*` 列（10-16 已隔离），与公众号 `publish_*` / `published_at` 互不相扰。
 - 小程序编辑保存正文只写版本表（不改项目 `status`），因此仅 `channel == byd_miniapp` 且「有当前版本 + 正文非空 + Agent 在线/预检通过」时可推送；`gzh` 不得进入 BYD 接口，公众号项目仍按原状态机要求版本就绪。
 
@@ -57,7 +58,8 @@ CREATE TABLE sparkora_byd_dynasty_media (
 
 | 方法 | 路径 | 权限 | 请求 | 响应/说明 |
 |---|---|---|---|---|
-| POST | `/api/projects` | ADMIN/EDITOR | `ProjectRequest` + `channel`（可选，缺省 `gzh`；只允许 `gzh`/`byd_miniapp`） | `R<Long>` 项目 id。`gzh`：`topic` 必填、仿写约束生效；`byd_miniapp`：`topic` 必填（**项目名**，空/纯空白 → `R.fail(400,"项目名不能为空")`），忽略仿写参数；创建后用项目名写入初始草稿版本 `title` 并指向 `current_version_id` |
+| POST | `/api/projects` | ADMIN/EDITOR | `ProjectRequest` + `channel`（可选，缺省 `gzh`；只允许 `gzh`/`byd_miniapp`） | `R<Long>` 项目 id。`gzh`：`topic` 必填、仿写约束生效；`byd_miniapp`：`topic` 必填（**项目名**，空/纯空白 → `R.fail(400,"项目名不能为空")`；去空白后非 5-25 字 → `R.fail(400,"项目名需为 5-25 字")`），忽略仿写参数；创建后用项目名写入初始草稿版本 `title` 并指向 `current_version_id` |
+| PUT | `/api/projects/{id}/versions/{versionId}/title` | ADMIN/EDITOR | `{title}` | 保存版本标题。`byd_miniapp`：去空白后必须 5-25 字，否则 `R.fail(400,"标题需为 5-25 字")`；`gzh`：保持 0-200 字，空串清除 |
 | POST | `/api/projects/{id}/byd-dynasty/generate` | ADMIN/EDITOR | `{activityBrief ≤20000, personalInfo ≤5000}`，均必填 | `{started:true, status:"GENERATING_VERSIONS"}`；非小程序项目/字段缺失/生成中 → `R.fail(400)` 中文原因 |
 | GET | `/api/projects/{id}/byd-dynasty/generate-state` | 三角色 | — | `{generating, lastError?, currentVersionId}`；生成完成后 `currentVersionId` 指向新版本 |
 | POST | `/api/projects/{id}/byd-dynasty/preview` | 三角色 | `{title?, contentMd?}`（两字段均可空） | `{title, blocks[]}`。`blocks` 为 `{type:"text",text}` / `{type:"image",mediaId}`（BYD token）/ `{type:"image",url}`（历史 http 图）/ `{type:"video",mediaId}`；**直接调用 `BydDynastyPlainTextRenderer.compile/renderInline`，与推送同源**；只读零副作用（不落库、不延长媒体、不建任务）；空白标题 → `无标题`，空正文 → 空 blocks；`gzh` 项目、`sparkora-img:`、损坏媒体地址 → 中文 400 |
@@ -106,9 +108,9 @@ CREATE TABLE sparkora_byd_dynasty_media (
 ### 3.2 三步工作台
 
 - **生成步（可选）**：官方活动要求 + 我的情况两个 textarea，提交后 2s 轮询 `generate-state`，成功后跳编辑步；「跳过，直接进入编辑器」= 方式一。
-- **编辑步（自由编辑区）**：标题 + `MarkdownEditor` 正文 + 配图/视频入口。`MarkdownEditor` 增加 `mediaMode`（默认 `gzh`，BYD 传 `byd`）；BYD 粘贴图片/选择 MP4 后上传 BYD 暂存并插入专用 token，不再调用 `usePendingImageFlush` 或七牛上传。视频在前端先读时长/宽高并做第一层限制校验。配图抽屉在 BYD 模式下不设置封面。保存仍走既有 `PUT /versions/{id}/content` 与 `/title`。
+- **编辑步（自由编辑区）**：标题 + `MarkdownEditor` 正文 + 配图/视频入口。`MarkdownEditor` 增加 `mediaMode`（默认 `gzh`，BYD 传 `byd`）；BYD 粘贴图片/选择 MP4 后上传 BYD 暂存并插入专用 token，不再调用 `usePendingImageFlush` 或七牛上传。视频在前端先读时长/宽高并做第一层限制校验。配图抽屉在 BYD 模式下不设置封面。保存仍走既有 `PUT /versions/{id}/content` 与 `/title`。BYD 标题输入最多 25 字并展示「5-25 字」提示；`saveAll`/`persistTitle`/`goPush` 前置校验，非法时中文提示且不落库。
 - **编辑步草稿预览（10-27-byd-draft-preview）**：右侧 `BydDraftPreview.vue` 与编辑器组成双栏（30%~75% 可拖拽，`localStorage sparkora.byd-editor.split`），标题/正文变化 400ms 防抖调 `POST /byd-dynasty/preview`，按后端 blocks 渲染小程序草稿消息流：顶部清洗后标题、纯文本气泡（`white-space: pre-wrap`，无 `v-html`）、图片缩略图（图库 URL 直用 / 暂存媒体经鉴权 blob）、视频卡片（图标 + 文件名 + 时长 + 状态，**不请求视频字节**）。`mediaStatus` 非 READY 显示中文占位；编译/网络失败保留上一次成功预览并显示中文错误标签。VIEWER 可看预览，编辑控件仍只读。预览不落库、不延长媒体有效期、不创建任务。
-- **推送步**：标题/字数/图片数/视频数/待准备媒体摘要 + `BydDynastyPanel.vue`。有未解析 token、媒体未 READY、视频超过 3 个或正文为空时阻断推送；创建任务后展示服务端 v2 payload 的媒体结果。
+- **推送步**：标题/字数/图片数/视频数/待准备媒体摘要 + `BydDynastyPanel.vue`。有未解析 token、媒体未 READY、视频超过 3 个、正文为空或**最终清洗标题不在 5-25 字**时阻断推送；服务端 `push-jobs` 对清洗后标题再次校验（非法 → 中文 400，不创建任务）；创建任务后展示服务端 v2 payload 的媒体结果。
 
 ### 3.3 其它入口
 
@@ -132,6 +134,8 @@ CREATE TABLE sparkora_byd_dynasty_media (
 - [x] `mvn test` 用例全绿；`npm run build` 通过。
 - [x] 10-27 编辑步草稿预览：预览接口与推送同源 renderer、媒体内容接口鉴权/渠道/READY 门禁、双栏实时预览与错误保留单测通过（`BydDynastyPreviewServiceTest` 5 + `BydDynastyMediaServiceTest` 16；全量 1355 tests 全绿；`npm run build` 通过）。
 - [x] 11-04 创建项目必填项目名：`POST /api/projects` 对 `byd_miniapp` 空/纯空白 `topic` 返回中文 400「项目名不能为空」，合法项目名（Unicode trim）写入 `topic` 与初始版本 `title`；`gzh` 空主题文案/写入不变；`ArticleProjectControllerCreateTest` 6 用例 + 全量 1400 tests 全绿，`npm run build` 通过。
+- [x] 11-07 标题统一 5-25 字：创建项目名 / 编辑保存标题 / 推送最终清洗标题三层校验（Unicode code point，emoji 算 1）；`BydDynastyTitleRulesTest` 8 + 全量 1422 tests 全绿，`npm run build` 通过；`gzh` 200 字与空串清除不变。
+- [ ] 11-07 标题 5-25 字浏览器真机验收（创建 4 字拦截 → 编辑 4 字保存拦截 → 推送按钮禁用）→ 留用户联调确认。
 - [ ] 11-04 创建页/编辑步浏览器真机验收（留空拦截 → 填名创建 → 编辑标题显示项目名）→ 留用户联调确认。
 - [ ] 10-27 预览浏览器真机验收（编辑 → 图片/视频 token → 预览消息流）→ 留用户联调确认。
 - [ ] 前端浏览器真机验收（建 byd 项目 → 编辑 → 生成/跳过 → 推送面板）→ 留用户联调确认。

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"测试规范、禁止改生产数据与提交前质量门禁"}
+{"file":"docs/spec/channel.md","reason":"核查三层 5-25 字校验与 gzh 零回归"}
+{"file":".trellis/spec/backend/byd-miniapp-push.md","reason":"核查 payload 标题清洗后的长度拦截"}
+{"file":".trellis/spec/frontend/index.md","reason":"核查表单校验、中文提示与推送禁用交互"}

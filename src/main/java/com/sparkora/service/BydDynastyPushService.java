@@ -471,6 +471,10 @@ public class BydDynastyPushService {
 
     private BuiltPayload buildPayload(String jobId, Long projectId, Long versionId, String draftId,
                                              String title, String contentMd, ClubTag clubTag) {
+        // 11-07:最终写入小程序草稿的纯文本标题同样受 5-25 字限制(清洗后再校验,不再兜底「无标题」)。
+        // 先于媒体编译/延长有效期执行,标题不合法时不产生任何副作用。
+        String cleanTitle = BydDynastyTitleRules.requireValid(
+                BydDynastyPlainTextRenderer.renderInline(title), "标题");
         List<BydDynastyPlainTextRenderer.Block> blocks = BydDynastyPlainTextRenderer.compile(contentMd);
         List<Map<String, Object>> messages = new ArrayList<>();
         List<Map<String, Object>> media = new ArrayList<>();
@@ -538,8 +542,7 @@ public class BydDynastyPushService {
         payload.put("projectId", projectId);
         payload.put("versionId", versionId);
         payload.put("draftId", draftId);
-        String cleanTitle = BydDynastyPlainTextRenderer.renderInline(title);
-        payload.put("title", cleanTitle.isBlank() ? "无标题" : cleanTitle);
+        payload.put("title", cleanTitle);
         payload.put("messages", messages);
         payload.put("media", media);
         payload.put("clubId", clubTag == null ? null : clubTag.clubId());

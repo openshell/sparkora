@@ -98,16 +98,74 @@ class ArticleProjectControllerCreateTest {
     @Test
     void 小程序创建_项目名首尾全角空白也去除() {
         try (MockedStatic<SecurityUtil> ignored = mockSecurity()) {
-            R<Long> res = controller.create(req("byd_miniapp", "\u3000新车\u3000"));
+            R<Long> res = controller.create(req("byd_miniapp", "\u3000新车提车记\u3000"));
 
             assertEquals(0, res.getCode());
             ArgumentCaptor<ArticleProjectEntity> projectCaptor = ArgumentCaptor.forClass(ArticleProjectEntity.class);
             verify(projectMapper).insert(projectCaptor.capture());
-            assertEquals("新车", projectCaptor.getValue().getTopic());
+            assertEquals("新车提车记", projectCaptor.getValue().getTopic());
 
             ArgumentCaptor<ArticleVersionEntity> versionCaptor = ArgumentCaptor.forClass(ArticleVersionEntity.class);
             verify(versionMapper).insert(versionCaptor.capture());
-            assertEquals("新车", versionCaptor.getValue().getTitle());
+            assertEquals("新车提车记", versionCaptor.getValue().getTitle());
+        }
+    }
+
+    // ==================== byd_miniapp 项目名 5-25 字 ====================
+
+    @Test
+    void 小程序创建_四字项目名_400且不插入项目与版本() {
+        R<Long> res = controller.create(req("byd_miniapp", "新车提车"));
+        assertEquals(400, res.getCode());
+        assertEquals("项目名需为 5-25 字", res.getMsg());
+        verify(projectMapper, never()).insert(any(ArticleProjectEntity.class));
+        verify(versionMapper, never()).insert(any(ArticleVersionEntity.class));
+    }
+
+    @Test
+    void 小程序创建_五字项目名_成功() {
+        try (MockedStatic<SecurityUtil> ignored = mockSecurity()) {
+            R<Long> res = controller.create(req("byd_miniapp", "  新车提车记  "));
+
+            assertEquals(0, res.getCode());
+            ArgumentCaptor<ArticleVersionEntity> versionCaptor = ArgumentCaptor.forClass(ArticleVersionEntity.class);
+            verify(versionMapper).insert(versionCaptor.capture());
+            assertEquals("新车提车记", versionCaptor.getValue().getTitle());
+        }
+    }
+
+    @Test
+    void 小程序创建_二十五字项目名_成功() {
+        try (MockedStatic<SecurityUtil> ignored = mockSecurity()) {
+            String name = "新车提车记新车提车记新车提车记新车提车记新车提车记";
+            R<Long> res = controller.create(req("byd_miniapp", name));
+
+            assertEquals(0, res.getCode());
+            ArgumentCaptor<ArticleVersionEntity> versionCaptor = ArgumentCaptor.forClass(ArticleVersionEntity.class);
+            verify(versionMapper).insert(versionCaptor.capture());
+            assertEquals(name, versionCaptor.getValue().getTitle());
+        }
+    }
+
+    @Test
+    void 小程序创建_二十六字项目名_400且不插入项目与版本() {
+        R<Long> res = controller.create(req("byd_miniapp", "新车提车记新车提车记新车提车记新车提车记新车提车记新"));
+        assertEquals(400, res.getCode());
+        assertEquals("项目名需为 5-25 字", res.getMsg());
+        verify(projectMapper, never()).insert(any(ArticleProjectEntity.class));
+        verify(versionMapper, never()).insert(any(ArticleVersionEntity.class));
+    }
+
+    @Test
+    void 小程序创建_五个emoji项目名按五字通过() {
+        try (MockedStatic<SecurityUtil> ignored = mockSecurity()) {
+            String emoji = "🚗🚗🚗🚗🚗";
+            R<Long> res = controller.create(req("byd_miniapp", emoji));
+
+            assertEquals(0, res.getCode());
+            ArgumentCaptor<ArticleVersionEntity> versionCaptor = ArgumentCaptor.forClass(ArticleVersionEntity.class);
+            verify(versionMapper).insert(versionCaptor.capture());
+            assertEquals(emoji, versionCaptor.getValue().getTitle());
         }
     }
 
@@ -116,7 +174,7 @@ class ArticleProjectControllerCreateTest {
     @Test
     void 小程序创建_项目名去空白_同时写入项目topic与初始版本标题() {
         try (MockedStatic<SecurityUtil> ignored = mockSecurity()) {
-            R<Long> res = controller.create(req("byd_miniapp", "  新车  "));
+            R<Long> res = controller.create(req("byd_miniapp", "  新车提车记  "));
 
             assertEquals(0, res.getCode());
             assertEquals(42L, res.getData());
@@ -124,13 +182,13 @@ class ArticleProjectControllerCreateTest {
             ArgumentCaptor<ArticleProjectEntity> projectCaptor = ArgumentCaptor.forClass(ArticleProjectEntity.class);
             verify(projectMapper).insert(projectCaptor.capture());
             ArticleProjectEntity project = projectCaptor.getValue();
-            assertEquals("新车", project.getTopic());
+            assertEquals("新车提车记", project.getTopic());
             assertEquals("byd_miniapp", project.getChannel());
 
             ArgumentCaptor<ArticleVersionEntity> versionCaptor = ArgumentCaptor.forClass(ArticleVersionEntity.class);
             verify(versionMapper).insert(versionCaptor.capture());
             ArticleVersionEntity version = versionCaptor.getValue();
-            assertEquals("新车", version.getTitle());
+            assertEquals("新车提车记", version.getTitle());
             assertEquals("", version.getContentMd());
             assertEquals(0, version.getWordCount());
             assertEquals(42L, version.getProjectId());

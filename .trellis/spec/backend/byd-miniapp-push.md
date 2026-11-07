@@ -102,6 +102,13 @@ static String BydDynastyPlainTextRenderer.renderInline(String markdown)
 - 不包含 `cover` / `COVER-*`。
 - `messages` 顺序即最终草稿顺序。
 
+### 5.1 Title contract（11-07）
+
+- `title` 必须是清洗后的纯文本，长度 **5-25 个 Unicode 字符**：`strip()` 后 `codePointCount(0, length)`，emoji 算 1。
+- 规则唯一实现在 `BydDynastyTitleRules`（MIN=5 / MAX=25 / `errorOf` / `requireValid`），前端对应 `frontend/src/utils/bydTitle.js`。
+- `buildPayload` 先 `renderInline(title)` 再 `requireValid(cleanTitle, "标题")`，**先于**媒体解析与 `extendLifetimeForJob`；非法直接抛中文 `IllegalArgumentException`，由控制器转 400。
+- 不再使用「空白标题 → 无标题」兜底（`无标题` 仅 3 字，不满足限制）。
+
 ## 6. 草稿消息
 
 图片：
@@ -155,6 +162,7 @@ multipart field: buffer
 | 视频非 MP4 / <2s / >120s / >300MB | 中文 400 或 Agent 明确失败 |
 | 仅文本/仅图片/仅视频 | 允许创建 payload |
 | 版本有封面 | 忽略，不注入消息 |
+| 标题清洗后不在 5-25 字 | 中文 400「标题需为 5-25 字」，不落 job、不延长媒体 |
 
 ## 8.1 Scenario: 固定圈子可选携带与回写
 
@@ -327,6 +335,8 @@ previewBlocks.value = res.data.blocks // 后端 renderer 的真值
 - `BydDynastyPushServiceTest`：payload v2、媒体映射、无封面、视频上限、跨项目/过期/类型错误、`gzh` 400。
 - `BydDynastyPreviewServiceTest`：预览 blocks 与推送同源、标题清洗、空正文、`gzh`/非法 token 中文 400、零写副作用。
 - `BydDynastyMediaServiceTest`：流式上传、原子 rename、大小/类型限制、图库注册、清理、任务范围下载鉴权、预览内容读取门禁。
+- `BydDynastyTitleRulesTest`：5-25 边界、emoji code point、strip 全角/EM 空格。
+- `VersionServiceUpdateTitleTest`：byd 4/26 字拒绝且不更新；byd 5 字 trim 落库；gzh 空串清 null、gzh 26 字通过。
 - Agent `pytest`：图片/视频上传字段、sibling、视频三段消息、失败不写 MMKV、写入校验回滚、v1 旧任务兼容。
 - 前端 `npm run build`：`mediaMode` 默认 gzh 不回归，BYD token 解析正确。
 

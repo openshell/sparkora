@@ -44,12 +44,15 @@
                 title="BYD 媒体状态查询失败" :description="mediaStatusError" />
       <el-alert v-if="mediaBlockReason" type="warning" :closable="false" show-icon
                 title="媒体尚未准备完成，推送已禁用" :description="mediaBlockReason" />
+      <el-alert v-if="titleError" type="warning" :closable="false" show-icon
+                title="标题不符合小程序要求" description="标题需为 5-25 字，请回到编辑步修改后再推送。" />
       <div v-if="!mediaChecking && (malformedTokenCount || legacyTokenCount || unresolvedCount || mediaStatusError)" class="token-block">
         <el-button type="primary" plain @click="goEditor">回到编辑步处理媒体</el-button>
       </div>
 
       <BydDynastyPanel v-if="hasContent" :project-id="projectId" :editor-or-above="editorOrAbove"
-                       :media-ready="mediaReady" :media-block-reason="mediaBlockReason" :media-summary="mediaSummary" />
+                       :media-ready="mediaReady" :media-block-reason="mediaBlockReason" :media-summary="mediaSummary"
+                       :title-ready="!titleError" :title-block-reason="titleError" />
 
       <p class="push-tip">
         图片和视频先进入 Sparkora BYD 暂存区，任务创建后由本机 Agent 下载并上传比亚迪 CDN。
@@ -70,6 +73,7 @@ import { useUserStore } from '../../store/user'
 import { usePageHeader } from '../../composables/usePageHeader'
 import { BYD_MAX_VIDEOS, parseBydMediaRefs, summarizeBydMediaReadiness } from '../../utils/bydMediaRefs'
 import { mediaFromResponse, mediaStorageState } from '../../utils/bydMediaUpload'
+import { bydTitleError } from '../../utils/bydTitle'
 
 /**
  * 王朝小程序工作台 · 推送步（10-20-miniapp-media-push）。
@@ -106,6 +110,8 @@ const missingCount = computed(() => mediaReadiness.value.missingCount)
 const unreadyCount = computed(() => mediaReadiness.value.unreadyCount)
 const unresolvedCount = computed(() => malformedTokenCount.value + legacyTokenCount.value + missingCount.value)
 const hasContent = computed(() => !!(contentMd.value || '').trim())
+/** 11-07：推送最终标题需 5-25 字，与后端推送校验同口径。 */
+const titleError = computed(() => bydTitleError(title.value, '标题'))
 
 const mediaBlockReason = computed(() => {
   if (mediaChecking.value) return '正在查询 BYD 暂存媒体准备状态。'

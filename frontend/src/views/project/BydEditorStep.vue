@@ -38,10 +38,11 @@
       </el-alert>
 
       <div class="editor-bar">
-        <el-input v-model="title" class="title-input" maxlength="200" show-word-limit
-                  placeholder="文章标题（必填，推送时作为小程序草稿标题）"
+        <el-input v-model="title" class="title-input" :maxlength="BYD_TITLE_MAX" show-word-limit
+                  placeholder="文章标题（5-25 字，推送时作为小程序草稿标题）"
                   :disabled="!editorOrAbove || saving" />
         <span class="meta">{{ wordCount }} 字</span>
+        <span class="title-hint" :class="{ 'title-hint-err': titleError }">{{ titleError || '标题需为 5-25 字' }}</span>
         <el-button size="small" :disabled="!editorOrAbove || uploading" @click="chooseImages">
           <el-icon style="margin-right: 4px"><Picture /></el-icon>
           插入图片
@@ -153,6 +154,7 @@ import {
   uploadBydImage,
   uploadBydVideo
 } from '../../utils/bydMediaUpload'
+import { BYD_TITLE_MAX, bydTitleError } from '../../utils/bydTitle'
 
 /**
  * 王朝小程序工作台 · 编辑步（10-20-miniapp-media-push）。
@@ -320,6 +322,8 @@ const onSplitKey = (e) => {
 }
 
 const dirty = computed(() => contentMd.value !== originalMd.value || title.value !== originalTitle.value)
+/** 11-07：小程序草稿标题 5-25 字（trim + Unicode code point），与后端同口径。 */
+const titleError = computed(() => bydTitleError(title.value, '标题'))
 const wordCount = computed(() => (contentMd.value || '').replace(/\s/g, '').length)
 const bydRefs = computed(() => parseBydMediaRefs(contentMd.value))
 const imageCount = computed(() => bydRefs.value.imageRefCount)
@@ -551,6 +555,11 @@ const persistContent = async () => {
 
 /** 保存标题（静默）。 */
 const persistTitle = async () => {
+  if (titleError.value) {
+    saveState.value = 'error'
+    ElMessage.error(titleError.value)
+    return false
+  }
   if (!versionId.value || title.value === originalTitle.value) return true
   try {
     const res = await projectApi.saveTitle(projectId.value, versionId.value, title.value)
@@ -566,6 +575,12 @@ const persistTitle = async () => {
 
 const saveAll = async () => {
   if (!editorOrAbove.value) return false
+  // 11-07:标题不合法时先拦截,避免正文已保存而标题失败造成半保存状态。
+  if (titleError.value) {
+    saveState.value = 'error'
+    ElMessage.error(titleError.value)
+    return false
+  }
   const contentOk = await persistContent()
   if (!contentOk) return false
   const titleOk = await persistTitle()
@@ -580,6 +595,8 @@ const saveAll = async () => {
 const goPush = async () => {
   if (goingPush.value || saving.value || uploading.value) return
   if (!editorOrAbove.value) { ElMessage.warning('viewer 只读，推送需要 ADMIN/EDITOR 角色'); return }
+  // 11-07:标题不合法时不允许进入推送页(推送最终标题仍需 5-25 字)。
+  if (titleError.value) { ElMessage.error(titleError.value); return }
   if (dirty.value) {
     const ok = await saveAll()
     if (!ok) return
@@ -751,6 +768,8 @@ onBeforeUnmount(() => {
 .title-input { max-width: 560px; }
 .title-input :deep(.el-input__inner) { font-size: var(--fs-15); font-weight: 600; }
 .meta { color: var(--muted); font-size: var(--fs-12); white-space: nowrap; }
+.title-hint { color: var(--faint); font-size: var(--fs-12); white-space: nowrap; }
+.title-hint-err { color: var(--err); font-weight: 600; }
 
 .upload-strip { display: grid; grid-template-columns: auto minmax(160px, 1fr) 42px; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--soft); }
 .upload-label { font-size: var(--fs-12); color: var(--muted); }

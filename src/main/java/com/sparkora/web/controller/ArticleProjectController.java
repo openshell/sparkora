@@ -14,6 +14,7 @@ import com.sparkora.mapper.ArticleVersionMapper;
 import com.sparkora.security.CurrentUser;
 import com.sparkora.security.SecurityUtil;
 import com.sparkora.service.ArticleProjectCarService;
+import com.sparkora.service.BydDynastyTitleRules;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -100,6 +101,11 @@ public class ArticleProjectController {
         String projectName = req.getTopic() == null ? "" : req.getTopic().strip();
         if (projectName.isBlank()) {
             return R.fail(400, byd ? "项目名不能为空" : "主题不能为空");
+        }
+        // 11-07:小程序项目名即初始文章标题,与比亚迪草稿标题同口径限制 5-25 字;公众号不启用。
+        if (byd) {
+            String titleErr = BydDynastyTitleRules.errorOf(projectName, "项目名");
+            if (titleErr != null) return R.fail(400, titleErr);
         }
         // 文章仿写(09-09-article-imitation)仅公众号渠道适用;小程序渠道忽略该组参数,固定按主题创作落库。
         String genSource = "TOPIC";

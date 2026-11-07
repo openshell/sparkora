@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | id | Long | — | — | 自增主键 |
 | channel | String(20) | ✅ 创建时选（默认 `gzh`） | ✅ 标签 | **10-19 渠道化**：`gzh`(公众号)/`byd_miniapp`(王朝小程序)；项目绑定单一渠道，创建后不可切换。`byd_miniapp` 创建时 `topic` 必填（项目名），并写入初始草稿版本标题。见 [channel.md](channel.md) |
-| topic | String(200) | 全渠道必填（byd 为「项目名」） | ✅ | 主题 / 小程序项目名 |
+| topic | String(200) | 全渠道必填（byd 为「项目名」，5-25 字） | ✅ | 主题 / 小程序项目名 |
 | content_description | TEXT | 选填 | — | **内容描述**（10-02：原 `extra_info`「补充信息」改名列，存量已迁移；全链路注入：澄清/研究/简报/深度写作/多版本） |
 | audience | String(200) | 选填 | — | 目标读者 |
 | word_count_target | Integer | 选填 | — | 目标字数 |
@@ -71,7 +71,7 @@
 
 ## 2. 新建创作任务 `/projects/new`（§5）
 
-- 表单 = 上面「表单」列字段，字段级校验：`topic` 必填、长度限制。**11-04 起小程序渠道同样必填**：`channel=byd_miniapp` 时 `topic` 作为「项目名」，空/纯空白返回中文 400「项目名不能为空」，创建后用同一名称写入初始草稿版本 `title`（项目名与标题仅创建时同源，后续标题可独立修改）。10-02 起：删除「关键词」「备注」；原「补充信息」位置改为「内容描述」（`contentDescription`，`@Size(max=5000)`），全链路生效。
+- 表单 = 上面「表单」列字段，字段级校验：`topic` 必填、长度限制。**11-04 起小程序渠道同样必填**：`channel=byd_miniapp` 时 `topic` 作为「项目名」，空/纯空白返回中文 400「项目名不能为空」，创建后用同一名称写入初始草稿版本 `title`（项目名与标题仅创建时同源，后续标题可独立修改）。**11-07 起小程序项目名/标题统一 5-25 字**（`strip()` 后 Unicode code point 计数，emoji 算 1）；超出范围返回「项目名需为 5-25 字」/「标题需为 5-25 字」，`gzh` 仍为 200 字。10-02 起：删除「关键词」「备注」；原「补充信息」位置改为「内容描述」（`contentDescription`，`@Size(max=5000)`），全链路生效。
 - 操作：保存（DRAFT）或「创建并生成 Brief →」（DRAFT→GENERATING_BRIEF→READY，S0 只落库）。
 - 校验错误逐字段 `el-form` 提示，后端 `@Validated` 兜底。
 - **思考深度（2026-09-09 模式收敛修订，09-09-brief-gen-redesign R2；2026-10-03 认知层重构修订，10-03-gen-cognitive-redesign C5）**：创建表单**不再含模式单选**——快速模式（FAST）已下线，所有生成必走深度认知链路。创建成功后**先 `await` 直发 `/deep/clarify/start`（同步 LLM 生成首题、落 `clarify_status=ASKING` 占位，约十秒级）再跳详情页**，消除「导航早于落库」竞态；跳转**不再携带 `?gen=deep` 路径意图参数**，详情页据 `/deep/status` 的 `stage=ASKING` 恢复澄清对话（`ClarifyDialog` 逐轮问答），逐轮经 `/deep/clarify/answer` 或 `/deep/clarify/converge` 收敛为 TaskBrief，再「开始研究」经 `/deep/plan`+`/deep/run`，研究完成后自动产出写作蓝图并进入评审门。首题生成失败删除占位行不留残余（澄清层不触碰项目状态机、不写 `project.last_brief_error`），前端提示错误后停留在引导页可重试。FAST 生成接口 `/generate/brief`、`/generate/versions` 保留路由但返回 `R.fail(410, "生成流程已升级为深度模式...")`（封死不删，存量 FAST 项目产物可读，重新生成走深度）。**10-03 起** `/deep/clarify/start` 请求体被后端忽略（`clarifyStart(id)` 无参），主题/内容描述/目标读者/目标字数一律从项目实体读取。

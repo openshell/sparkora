@@ -354,14 +354,28 @@ public class VersionService {
     }
 
     /**
-     * 编辑版本标题(S6)。仅更新 title;空串清除。
+     * 编辑版本标题(S6)。仅更新 title。
+     *
+     * <p>11-07:小程序渠道标题统一限制 5-25 字(trim + Unicode code point),非法直接抛中文 400;
+     * 公众号保持原语义(空串清除 + 200 字上限)。</p>
      */
     public void updateTitle(Long projectId, Long versionId, String title) {
-        if (title != null && title.length() > 200) throw new IllegalArgumentException("标题不能超过 200 字");
+        ArticleProjectEntity project = projectMapper.selectById(projectId);
+        boolean byd = project != null
+                && "byd_miniapp".equals(project.getChannel());
+
+        String nextTitle;
+        if (byd) {
+            nextTitle = BydDynastyTitleRules.requireValid(title, "标题");
+        } else {
+            if (title != null && title.length() > 200) throw new IllegalArgumentException("标题不能超过 200 字");
+            nextTitle = title == null || title.isBlank() ? null : title;
+        }
+
         ArticleVersionEntity v = versionMapper.selectById(versionId);
         if (v == null || !v.getProjectId().equals(projectId))
             throw new IllegalArgumentException("版本不存在或不属于该项目");
-        v.setTitle(title == null || title.isBlank() ? null : title);
+        v.setTitle(nextTitle);
         versionMapper.updateById(v);
     }
 

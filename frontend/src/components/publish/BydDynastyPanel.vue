@@ -16,6 +16,9 @@
     <el-alert v-if="!mediaReady" type="warning" :closable="false" show-icon
               title="媒体尚未准备完成，推送已禁用" :description="mediaBlockReason || '请回到编辑步检查正文媒体。'" />
 
+    <el-alert v-if="!titleReady" type="warning" :closable="false" show-icon
+              title="标题不符合小程序要求，推送已禁用" :description="titleBlockReason || '标题需为 5-25 字'" />
+
     <el-alert v-if="state.lastError" type="error" :closable="false" show-icon title="最近一次 BYD 推送失败" :description="state.lastError" />
 
     <div v-if="state.publishedAt" class="state-success">
@@ -91,12 +94,15 @@ const props = defineProps({
   editorOrAbove: { type: Boolean, default: false },
   mediaReady: { type: Boolean, default: false },
   mediaBlockReason: { type: String, default: '' },
+  titleReady: { type: Boolean, default: true },
+  titleBlockReason: { type: String, default: '' },
   mediaSummary: { type: Object, default: () => ({ imageCount: 0, videoCount: 0, pendingCount: 0, unresolvedCount: 0, unreadyCount: 0 }) }
 })
 
 const userStore = useUserStore()
 const editor = computed(() => props.editorOrAbove === true || userStore.isEditorOrAbove === true)
 const mediaReady = computed(() => props.mediaReady === true)
+const titleReady = computed(() => props.titleReady !== false)
 const loaded = ref(false)
 const loading = ref(false)
 const loadError = ref('')
@@ -146,7 +152,7 @@ const successDraftId = computed(() => {
   const sameJob = !!job.value?.jobId && job.value.jobId === state.value.lastJobId
   return sameJob && state.value.lastDraftId ? state.value.lastDraftId : '-'
 })
-const canCreate = computed(() => editor.value && preflightReady.value && mediaReady.value && !job.value?.status?.match?.(/^(PENDING|RUNNING)$/))
+const canCreate = computed(() => editor.value && preflightReady.value && mediaReady.value && titleReady.value && !job.value?.status?.match?.(/^(PENDING|RUNNING)$/))
 
 const shortTime = (value) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-'
 const statusLabel = (value) => ({

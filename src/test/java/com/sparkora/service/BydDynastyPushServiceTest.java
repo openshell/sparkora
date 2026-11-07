@@ -150,7 +150,7 @@ class BydDynastyPushServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> payload = (Map<String, Object>) data.get("payload");
         assertEquals(2, payload.get("payloadVersion"));
-        assertEquals("文章标题", payload.get("title"));
+        assertEquals("文章标题测试", payload.get("title"));
         assertEquals("220", payload.get("clubId"));
         assertEquals("四川迪友会", payload.get("clubTitle"));
         assertNotNull(payload.get("draftId"));
@@ -321,6 +321,46 @@ class BydDynastyPushServiceTest {
     }
 
     @Test
+    void 清洗后标题不足五字时不创建任务() {
+        ArticleVersionEntity v = version("正文");
+        v.setTitle("**短**");
+        when(projectMapper.selectById(88L)).thenReturn(project());
+        when(versionMapper.selectById(99L)).thenReturn(v);
+        when(agentMapper.selectOne(any())).thenReturn(onlineAgent());
+        when(agentMapper.selectList(any())).thenReturn(List.of());
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.createJob(88L, createRequest(), 7L));
+
+        assertTrue(ex.getMessage().contains("标题需为 5-25 字"), ex.getMessage());
+        verify(jobMapper, never()).insert(any(BydDynastyPushJobEntity.class));
+        verify(projectMapper, never()).update(isNull(), any());
+        // 标题校验先于媒体编译/有效期延长:非法标题不应触碰媒体。
+        verify(mediaService, never()).requireReadyForPush(any(), any(), any());
+        verify(mediaService, never()).extendLifetimeForJob(anyList(), any());
+    }
+
+    @Test
+    void 清洗后标题超过二十五字时不创建任务() {
+        ArticleVersionEntity v = version("正文");
+        v.setTitle("新车提车记新车提车记新车提车记新车提车记新车提车记新");
+        when(projectMapper.selectById(88L)).thenReturn(project());
+        when(versionMapper.selectById(99L)).thenReturn(v);
+        when(agentMapper.selectOne(any())).thenReturn(onlineAgent());
+        when(agentMapper.selectList(any())).thenReturn(List.of());
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.createJob(88L, createRequest(), 7L));
+
+        assertTrue(ex.getMessage().contains("标题需为 5-25 字"), ex.getMessage());
+        verify(jobMapper, never()).insert(any(BydDynastyPushJobEntity.class));
+        verify(projectMapper, never()).update(isNull(), any());
+        // 标题校验先于媒体编译/有效期延长:非法标题不应触碰媒体。
+        verify(mediaService, never()).requireReadyForPush(any(), any(), any());
+        verify(mediaService, never()).extendLifetimeForJob(anyList(), any());
+    }
+
+    @Test
     void 清洗后没有任何内容时不创建任务() {
         when(projectMapper.selectById(88L)).thenReturn(project());
         when(versionMapper.selectById(99L)).thenReturn(version("<script>alert(1)</script>"));
@@ -337,7 +377,7 @@ class BydDynastyPushServiceTest {
     @Test
     void 原始版本对象不会被清洗逻辑修改() {
         ArticleVersionEntity v = version("# 原文\n\n**保留** [链接](https://example.com)");
-        v.setTitle("**原标题**");
+        v.setTitle("**原标题测试**");
         when(projectMapper.selectById(88L)).thenReturn(project());
         when(versionMapper.selectById(99L)).thenReturn(v);
         when(agentMapper.selectOne(any())).thenReturn(onlineAgent());
@@ -347,7 +387,7 @@ class BydDynastyPushServiceTest {
         service.createJob(88L, createRequest(), 7L);
 
         assertEquals("# 原文\n\n**保留** [链接](https://example.com)", v.getContentMd());
-        assertEquals("**原标题**", v.getTitle());
+        assertEquals("**原标题测试**", v.getTitle());
     }
 
     @Test
@@ -956,7 +996,7 @@ class BydDynastyPushServiceTest {
     private ArticleVersionEntity version(String content) {
         ArticleVersionEntity v = new ArticleVersionEntity();
         v.setId(99L);
-        v.setTitle("文章标题");
+        v.setTitle("文章标题测试");
         v.setContentMd(content);
         v.setCoverImageId(3L);
         return v;

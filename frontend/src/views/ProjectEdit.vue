@@ -127,9 +127,9 @@
           <template #label>
             <span>项目名 <span class="req-mark">必填</span></span>
           </template>
-          <el-input v-model="form.topic" maxlength="200" show-word-limit size="large" @keydown.enter="onEnterSubmit"
+          <el-input v-model="form.topic" :maxlength="BYD_TITLE_MAX" show-word-limit size="large" @keydown.enter="onEnterSubmit"
                     placeholder="如：王朝新车主的第一次自驾" />
-          <div class="form-tip">创建后直接进入编辑步，可继续修改文章标题与正文；项目名仍用于项目列表。</div>
+          <div class="form-tip">项目名需为 5-25 字（emoji 按 1 字计）；创建后直接进入编辑步，可继续修改文章标题与正文；项目名仍用于项目列表。</div>
         </el-form-item>
         <p class="form-tip">
           小程序内容面向比亚迪车友社区，按消息流转义，不套用公众号排版主题；创建后可直接手写正文+配图，
@@ -153,6 +153,7 @@ import { useRouter, onBeforeRouteLeave } from 'vue-router'
 import { projectApi } from '../api'
 import { usePageHeader } from '../composables/usePageHeader'
 import { ElMessage } from 'element-plus'
+import { BYD_TITLE_MAX, bydTitleError } from '../utils/bydTitle'
 
 const router = useRouter()
 const formRef = ref()
@@ -164,14 +165,24 @@ const form = reactive({ channel: 'gzh', genSource: 'TOPIC', topic: '', audience:
 const isImitation = computed(() => form.genSource === 'IMITATION')
 const isByd = computed(() => form.channel === 'byd_miniapp')
 // 11-04：创建期项目名/主题双渠道必填（小程序项目名同时写入初始版本标题）；
-// 小程序额外拦截纯空白，公众号文案与既有行为保持不变。
+// 11-07：小程序项目名额外限制 5-25 字（与后端 BydDynastyTitleRules 同口径），公众号保持原行为。
 const rules = computed(() => {
-  const topicRule = {
-    required: true,
-    trigger: 'blur',
-    message: isByd.value ? '请输入项目名' : (isImitation.value ? '请输入任务名' : '请输入主题')
-  }
-  if (isByd.value) topicRule.whitespace = true
+  const topicRule = isByd.value
+    ? {
+        required: true,
+        trigger: 'blur',
+        validator: (rule, value, cb) => {
+          if (!value || !value.trim()) return cb(new Error('请输入项目名'))
+          const err = bydTitleError(value, '项目名')
+          if (err) return cb(new Error(err))
+          cb()
+        }
+      }
+    : {
+        required: true,
+        trigger: 'blur',
+        message: isImitation.value ? '请输入任务名' : '请输入主题'
+      }
   return {
     topic: [topicRule],
     imitationText: [{
