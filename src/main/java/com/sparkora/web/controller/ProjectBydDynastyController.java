@@ -1,6 +1,7 @@
 package com.sparkora.web.controller;
 
 import com.sparkora.common.R;
+import com.sparkora.domain.dto.PageResult;
 import com.sparkora.security.SecurityUtil;
 import com.sparkora.service.BydDynastyGenerateService;
 import com.sparkora.service.BydDynastyPreviewService;
@@ -105,6 +106,21 @@ public class ProjectBydDynastyController {
             return R.fail(400, ex.getMessage());
         } catch (Exception ex) {
             return R.fail(500, "创建 BYD 推送任务失败: " + ex.getMessage());
+        }
+    }
+
+    /** 项目推送历史（三角色只读，最新在前；不返回 payload）。 */
+    @GetMapping("/byd-dynasty/push-jobs")
+    @PreAuthorize("hasAnyRole('ADMIN','EDITOR','VIEWER')")
+    public R<PageResult<Map<String, Object>>> listJobs(@PathVariable Long projectId,
+                                                       @RequestParam(defaultValue = "1") long page,
+                                                       @RequestParam(defaultValue = "10") long size) {
+        try {
+            return R.ok(pushService.listJobs(projectId, page, size));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return R.fail(400, ex.getMessage());
+        } catch (Exception ex) {
+            return R.fail(500, "查询 BYD 推送历史失败: " + ex.getMessage());
         }
     }
 

@@ -1,0 +1,4 @@
+{"file":"docs/spec/channel.md","reason":"小程序推送接口、状态与三步工作台的权威契约"}
+{"file":".trellis/spec/backend/byd-miniapp-push.md","reason":"推送任务、payload v2 与渠道门禁的既有约束"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"R<T>/PageResult 分页响应与中文 400 约定"}
+{"file":".trellis/spec/frontend/index.md","reason":"Element Plus 表格/分页、API 层与页面状态约定"}

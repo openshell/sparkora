@@ -2,9 +2,11 @@ package com.sparkora.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sparkora.config.BydDynastyProperties;
+import com.sparkora.domain.dto.PageResult;
 import com.sparkora.domain.entity.ArticleProjectEntity;
 import com.sparkora.domain.entity.ArticleVersionEntity;
 import com.sparkora.domain.entity.BydDynastyAgentEntity;
@@ -337,7 +339,41 @@ public class BydDynastyPushService {
         return jobMap(job);
     }
 
+    /**
+     * 项目推送历史（只读分页，最新在前）。
+     *
+     * <p>只返回任务摘要，不含 payload（正文与媒体清单体积大，且历史仅作审计展示）。
+     * page/size 越界时回退到安全值，不报错。</p>
+     */
+    public PageResult<Map<String, Object>> listJobs(Long projectId, long page, long size) {
+        requireBydProject(projectId, false);
+        long safePage = Math.max(1, page);
+        long safeSize = Math.min(50, Math.max(1, size));
+        Page<BydDynastyPushJobEntity> p = new Page<>(safePage, safeSize);
+        QueryWrapper<BydDynastyPushJobEntity> qw = new QueryWrapper<>();
+        qw.eq("project_id", projectId).orderByDesc("id");
+        Page<BydDynastyPushJobEntity> result = jobMapper.selectPage(p, qw);
+        List<Map<String, Object>> rows = result.getRecords().stream().map(this::historyMap).toList();
+        return new PageResult<>(rows, result.getTotal(), safePage, safeSize);
+    }
+
     // ==================== 工具方法 ====================
+
+    /** 历史摘要：显式不含 payload，避免正文/媒体清单与响应体积问题。 */
+    private Map<String, Object> historyMap(BydDynastyPushJobEntity job) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("jobId", job.getJobId());
+        data.put("versionId", job.getVersionId());
+        data.put("agentId", job.getAgentId());
+        data.put("status", job.getStatus());
+        data.put("result", job.getResultJson() == null ? null : parseJson(job.getResultJson()));
+        data.put("errorMessage", job.getErrorMessage());
+        data.put("createdAt", job.getCreatedAt());
+        data.put("claimedAt", job.getClaimedAt());
+        data.put("startedAt", job.getStartedAt());
+        data.put("finishedAt", job.getFinishedAt());
+        return data;
+    }
 
     private void applySuccessToProject(BydDynastyPushJobEntity job, BydAgentResultRequest req) {
         UpdateWrapper<ArticleProjectEntity> uw = new UpdateWrapper<ArticleProjectEntity>()

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"测试规范、禁止改生产数据与提交前质量门禁"}
+{"file":"docs/spec/channel.md","reason":"核查历史接口、推送状态展示与 gzh 零回归"}
+{"file":".trellis/spec/backend/byd-miniapp-push.md","reason":"核查历史摘要不含 payload、项目隔离与渠道门禁"}
+{"file":".trellis/spec/frontend/index.md","reason":"核查表格分页、空态/错误态与中文提示"}

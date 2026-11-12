@@ -444,6 +444,9 @@ export const bydApi = {
   createJob: (projectId, payload) =>
     http.post(`/projects/${projectId}/byd-dynasty/push-jobs`, payload || {}, { skipGlobalErrorToast: true }),
   getJob: (projectId, jobId) => http.get(`/projects/${projectId}/byd-dynasty/push-jobs/${jobId}`),
+  // 推送历史（只读分页，最新在前）；摘要不含 payload，加载失败由面板自行展示中文错误。
+  listJobs: (projectId, params = {}) =>
+    http.get(`/projects/${projectId}/byd-dynasty/push-jobs`, { params, skipGlobalErrorToast: true }),
   // 10-19-channel-editor-publish：官方活动发文生成（异步占位，随后轮询 generateState）。
   // body={activityBrief, personalInfo}；接口毫秒级返回，AI 在后台生成新版本。
   // skipGlobalErrorToast：页面自行以中文黄条展示失败原因（避免与全局 toast 重复）。

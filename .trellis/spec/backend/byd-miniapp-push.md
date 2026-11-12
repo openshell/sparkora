@@ -329,10 +329,74 @@ if (res.code !== 0) throw new Error(res.msg)
 previewBlocks.value = res.data.blocks // 后端 renderer 的真值
 ```
 
+## 8.3 Scenario: 推送历史（只读分页）
+
+### 1. Scope / Trigger
+
+修改 Web 推送历史、`push-jobs` 列表查询或项目列表推送状态展示时触发。11-12-byd-push-history-status 起生效。
+
+### 2. Signatures
+
+```text
+GET /api/projects/{projectId}/byd-dynasty/push-jobs?page=1&size=10
+Response: R<PageResult<PushJobSummary>>
+
+PushJobSummary = {
+  jobId, versionId, agentId, status,
+  result, errorMessage,
+  createdAt, claimedAt, startedAt, finishedAt
+}
+```
+
+### 3. Contracts
+
+- 权限三角色（ADMIN/EDITOR/VIEWER）；`requireBydProject(projectId,false)`，`gzh` 中文 400。
+- 固定 `ORDER BY id DESC`；按 `project_id` 过滤，禁止跨项目。
+- `page` 最小 1，`size` 限制 1-50，越界回退安全值。
+- 摘要**不得包含 `payload`**（正文/媒体清单体积大）；`result` 为 Agent 上报结果（draftId/draftCount 等）。
+- 只读接口：不写任务/项目/媒体，不重试、不删除。
+- 项目列表 BYD 状态派生读取项目已有 `bydDynastyPublishedAt` / `bydDynastyLastError`，不写 `status` 状态机。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+| --- | --- |
+| `gzh` 项目 | 中文 400 |
+| 项目不存在 | 中文 400「项目不存在」 |
+| `page<1` / `size<1` / `size>50` | 回退 1 / 1 / 50 |
+| 历史为空 | `rows=[]`，前端「暂无推送记录」 |
+| `result_json` 为空/损坏 | `result=null`，不影响其他字段 |
+| 前端历史加载失败 | 面板内中文错误，推送功能不受影响 |
+
+### 5. Good/Base/Bad Cases
+
+- Good：连续推送两次 → 历史两条，最新在前，含状态/草稿数；列表显示「已推送」。
+- Base：从未推送 → 历史空态；列表「未推送」。
+- Bad：历史接口把 `payload_json` 返回给前端，或按最新任务覆盖旧记录。
+
+### 6. Tests Required
+
+- `BydDynastyPushServiceTest`：分页字段、摘要不含 `payload`、`gzh` 400 且不查任务、page/size clamp。
+- 前端 `npm run build`：历史表格/分页/空态与 BYD 状态行。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```java
+data.put("payload", parseJson(job.getPayloadJson())); // 历史列表禁止
+```
+
+#### Correct
+
+```java
+PageResult<Map<String,Object>> page = service.listJobs(projectId, page, size); // historyMap 无 payload
+```
+
 ## 9. Tests Required
 
 - `BydDynastyPlainTextRendererTest`：text/image/video 顺序、BYD token、legacy URL、`sparkora-img:` 拒绝、HTML/表格/链接清洗。
-- `BydDynastyPushServiceTest`：payload v2、媒体映射、无封面、视频上限、跨项目/过期/类型错误、`gzh` 400。
+- `BydDynastyPushServiceTest`：payload v2、媒体映射、无封面、视频上限、跨项目/过期/类型错误、`gzh` 400；历史 `listJobs` 分页/摘要不含 payload/gzh 400/clamp。
 - `BydDynastyPreviewServiceTest`：预览 blocks 与推送同源、标题清洗、空正文、`gzh`/非法 token 中文 400、零写副作用。
 - `BydDynastyMediaServiceTest`：流式上传、原子 rename、大小/类型限制、图库注册、清理、任务范围下载鉴权、预览内容读取门禁。
 - `BydDynastyTitleRulesTest`：5-25 边界、emoji code point、strip 全角/EM 空格。

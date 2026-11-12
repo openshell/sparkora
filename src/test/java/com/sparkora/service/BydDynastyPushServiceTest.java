@@ -1,8 +1,10 @@
 package com.sparkora.service;
 
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sparkora.config.BydDynastyProperties;
+import com.sparkora.domain.dto.PageResult;
 import com.sparkora.domain.entity.ArticleProjectEntity;
 import com.sparkora.domain.entity.ArticleVersionEntity;
 import com.sparkora.domain.entity.BydDynastyAgentEntity;
@@ -958,6 +960,72 @@ class BydDynastyPushServiceTest {
         assertTrue(segment.contains("agent_id"));
         assertTrue(captor.getValue().getParamNameValuePairs().containsValue("RUNNING"));
         assertTrue(sqlSet.contains("claimed_at"));
+    }
+
+    @Test
+    void 推送历史正常分页且摘要不含payload() {
+        when(projectMapper.selectById(88L)).thenReturn(project());
+        BydDynastyPushJobEntity job = new BydDynastyPushJobEntity();
+        job.setId(21L);
+        job.setJobId("job-history");
+        job.setProjectId(88L);
+        job.setVersionId(99L);
+        job.setAgentId(3L);
+        job.setStatus("SUCCESS");
+        job.setResultJson("{\"draftId\":\"d-1\",\"draftCount\":2}");
+        job.setPayloadJson("{\"payloadVersion\":2,\"title\":\"体积大的正文\"}");
+        job.setCreatedAt(LocalDateTime.now());
+        when(jobMapper.selectPage(any(), any())).thenAnswer(inv -> {
+            Page<BydDynastyPushJobEntity> p = inv.getArgument(0);
+            p.setRecords(List.of(job));
+            p.setTotal(1);
+            return p;
+        });
+
+        PageResult<Map<String, Object>> result = service.listJobs(88L, 1, 10);
+
+        assertEquals(1, result.getTotal());
+        assertEquals(1, result.getPage());
+        assertEquals(10, result.getSize());
+        assertEquals(1, result.getRows().size());
+        Map<String, Object> row = result.getRows().get(0);
+        assertEquals("job-history", row.get("jobId"));
+        assertEquals(99L, row.get("versionId"));
+        assertEquals("SUCCESS", row.get("status"));
+        assertNotNull(row.get("result"));
+        assertTrue(row.get("result").toString().contains("\"draftCount\":2"));
+        assertFalse(row.containsKey("payload"));
+    }
+
+    @Test
+    void 推送历史对gzh项目中文400且不查询任务() {
+        ArticleProjectEntity p = project();
+        p.setChannel("gzh");
+        when(projectMapper.selectById(88L)).thenReturn(p);
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.listJobs(88L, 1, 10));
+        assertTrue(ex.getMessage().contains("仅比亚迪王朝小程序项目"));
+        verify(jobMapper, never()).selectPage(any(), any());
+    }
+
+    @Test
+    void 推送历史页码与每页大小越界回退安全值() {
+        when(projectMapper.selectById(88L)).thenReturn(project());
+        when(jobMapper.selectPage(any(), any())).thenAnswer(inv -> {
+            Page<BydDynastyPushJobEntity> p = inv.getArgument(0);
+            p.setRecords(List.of());
+            p.setTotal(0);
+            return p;
+        });
+
+        PageResult<Map<String, Object>> clamped = service.listJobs(88L, 0, 999);
+        assertEquals(1, clamped.getPage());
+        assertEquals(50, clamped.getSize());
+
+        PageResult<Map<String, Object>> kept = service.listJobs(88L, 2, 20);
+        assertEquals(2, kept.getPage());
+        assertEquals(20, kept.getSize());
     }
 
     private void assertMediaFailure(RuntimeException failure) {

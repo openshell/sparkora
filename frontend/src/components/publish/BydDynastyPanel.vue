@@ -79,6 +79,49 @@
         <span v-else-if="job.status === 'FAILED'">{{ job.errorMessage || '本机执行失败' }}</span>
       </div>
     </div>
+
+    <div class="history">
+      <div class="history-head">
+        <span class="panel-title">推送历史</span>
+        <span class="panel-hint">每次推送都会新增记录，草稿箱会被覆盖</span>
+      </div>
+      <el-alert v-if="historyError" type="error" :closable="false" show-icon
+                title="推送历史加载失败" :description="historyError" />
+      <template v-else>
+        <el-table v-if="historyLoading || historyRows.length" v-loading="historyLoading"
+                  :data="historyRows" size="small" class="history-table">
+          <el-table-column label="时间" width="150">
+            <template #default="{ row }">{{ shortTime(row.createdAt) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" effect="plain" :type="historyTagType(row.status)">
+                {{ statusLabel(row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="草稿数" width="80">
+            <template #default="{ row }">{{ row.result?.draftCount ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="结果 / 错误" min-width="180">
+            <template #default="{ row }">
+              <span :class="{ 'history-error': row.status === 'FAILED' }">
+                {{ row.errorMessage || (row.status === 'SUCCESS' ? '已写入草稿箱' : '-') }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="任务 ID" width="110">
+            <template #default="{ row }"><code>{{ (row.jobId || '').slice(0, 8) }}</code></template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-else description="暂无推送记录" :image-size="60" />
+        <el-pagination v-if="historyTotal > historySize" class="history-pager" small background
+                       layout="prev, pager, next, total"
+                       :total="historyTotal" :page-size="historySize"
+                       :current-page="historyPage"
+                       @current-change="(p) => loadHistory(p, { notify: true })" />
+      </template>
+    </div>
   </section>
 </template>
 
@@ -109,6 +152,13 @@ const loadError = ref('')
 const submitting = ref(false)
 const includeCircle = ref(false)
 const circleSelectionTouched = ref(false)
+// 推送历史：只读分页摘要，不含 payload/媒体清单/本机路径
+const historyRows = ref([])
+const historyTotal = ref(0)
+const historyPage = ref(1)
+const historySize = 10
+const historyLoading = ref(false)
+const historyError = ref('')
 const state = ref({
   agentConfigured: false,
   agentOnline: false,
@@ -158,6 +208,9 @@ const shortTime = (value) => value ? new Date(value).toLocaleString('zh-CN', { h
 const statusLabel = (value) => ({
   PENDING: '待领取', RUNNING: '执行中', SUCCESS: '成功', FAILED: '失败'
 }[value] || value || '-')
+const historyTagType = (value) => ({
+  SUCCESS: 'success', FAILED: 'danger', RUNNING: 'warning', PENDING: 'info'
+}[value] || 'info')
 
 function onCircleChange(value) {
   circleSelectionTouched.value = true
@@ -197,6 +250,7 @@ async function createJob() {
     const data = res.data
     ElMessage.success('BYD 推送任务已创建，等待本机 Agent 领取')
     state.value = { ...state.value, ...data, publishedAt: null, latestJob: data }
+    await loadHistory(1)
     startPolling()
   } catch (error) {
     ElMessage.error(error.response?.data?.msg || error.message || '创建 BYD 推送任务失败')
@@ -205,11 +259,32 @@ async function createJob() {
   }
 }
 
+async function loadHistory(page = historyPage.value, { notify = false } = {}) {
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const res = await bydApi.listJobs(props.projectId, { page, size: historySize })
+    if (res.code !== 0 || !res.data) throw new Error(res.msg || '查询推送历史失败')
+    historyRows.value = res.data.rows || []
+    historyTotal.value = res.data.total || 0
+    historyPage.value = res.data.page || page
+  } catch (error) {
+    // 历史加载失败只影响历史区块，不阻塞推送面板其它功能。
+    historyError.value = error.response?.data?.msg || error.message || '查询推送历史失败'
+    if (notify) ElMessage.error(historyError.value)
+  } finally {
+    historyLoading.value = false
+  }
+}
+
 function startPolling() {
   stopPolling()
   pollTimer = setInterval(async () => {
     await loadState(false)
-    if (job.value && ['SUCCESS', 'FAILED'].includes(job.value.status)) stopPolling()
+    if (job.value && ['SUCCESS', 'FAILED'].includes(job.value.status)) {
+      stopPolling()
+      loadHistory()
+    }
   }, 3000)
 }
 
@@ -220,10 +295,12 @@ function stopPolling() {
 
 function reload() {
   loadState(true)
+  loadHistory(historyPage.value)
 }
 
 onMounted(() => {
   loadState(true)
+  loadHistory(1)
   startPolling()
 })
 
@@ -251,5 +328,10 @@ onBeforeUnmount(stopPolling)
 .job-status.job-failed { background: #fff6f6; border-color: var(--danger, #f56c6c); }
 .job-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
 .job-meta { color: var(--faint, #606266); font-size: 13px; }
+.history { margin-top: 16px; border-top: 1px solid var(--line, #ededed); padding-top: 14px; }
+.history-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+.history-table { width: 100%; }
+.history-error { color: var(--danger, #f56c6c); }
+.history-pager { margin-top: 10px; justify-content: flex-end; }
 @media (max-width: 900px) { .agent-grid { grid-template-columns: 1fr; } }
 </style>

@@ -63,7 +63,12 @@
         <el-table-column prop="createdBy" label="创建人" width="120" />
         <el-table-column prop="status" label="状态" width="120">
           <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" effect="light" round>{{ statusLabel(row.status) }}</el-tag>
+            <el-tooltip v-if="isBydProject(row)" :content="bydPushState(row).tip" placement="top">
+              <el-tag :type="bydPushState(row).tagType" effect="light" round>
+                {{ bydPushState(row).label }}
+              </el-tag>
+            </el-tooltip>
+            <el-tag v-else :type="statusTagType(row.status)" effect="light" round>{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="更新时间" width="160">
@@ -134,6 +139,16 @@ const displayTitle = (row) => {
   const t = (row?.topic || '').trim()
   if (t) return t
   return isBydProject(row) ? '未命名小程序文章' : '无标题'
+}
+// 小程序列表状态按最近推送结果派生（底层 status 仍为 DRAFT，不进入状态机）
+const bydPushState = (row) => {
+  if (!isBydProject(row)) return null
+  const err = (row?.bydDynastyLastError || '').trim()
+  if (err) return { label: '推送失败', tagType: 'danger', tip: err.slice(0, 120) }
+  if (row?.bydDynastyPublishedAt) {
+    return { label: '已推送', tagType: 'success', tip: `最近成功：${fmtTime(row.bydDynastyPublishedAt)}` }
+  }
+  return { label: '未推送', tagType: 'info', tip: '尚未推送到小程序草稿箱' }
 }
 
 const load = async () => {
