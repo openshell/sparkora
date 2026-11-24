@@ -215,9 +215,20 @@ const doSave = async () => {
       wordCountTarget: form.wordCountTarget,
       contentDescription: form.contentDescription
     })
-    if (isImitation.value) payload.genSource = 'IMITATION'
+    if (isImitation.value) {
+      payload.genSource = 'IMITATION'
+      // 10-31:参考原文必须随创建请求提交,否则后端 400「文章仿写必须粘贴参考原文」,
+      // 旧实现只带 genSource,导致 res.data 为空、跳转 /projects/undefined。
+      payload.imitationText = form.imitationText
+    }
   }
   const res = await projectApi.create(payload)
+  // 业务失败以 HTTP 200 + code!==0 返回(无 data):必须在此拦截,不能把 undefined 当 id 往下传。
+  // 全局拦截器只处理网络层异常,业务 msg 需由这里提示一次;调用方 catch 后不再重复弹窗。
+  if (res.code !== 0) {
+    ElMessage.error(res.msg || '创建失败')
+    throw new Error(res.msg || '创建失败')
+  }
   return res.data
 }
 
@@ -252,7 +263,8 @@ const onSaveAndGenerate = async () => {
       return
     }
     if (imitation) {
-      router.push(`/projects/${id}?gen=imitation`)
+      // 10-31:不再携带 ?gen=imitation——详情页模式由 project.genSource 判定,该参数无消费方。
+      router.push(`/projects/${id}`)
       try {
         // 09-27-gen-async 异步化:接口毫秒级返回(置 GENERATING_BRIEF),分析由后台执行;
         // 详情页据 project.status 展示进度(布局层 4s 轮询),READY 翻转后展示分析与推荐。

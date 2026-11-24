@@ -29,8 +29,17 @@
       </div>
     </div>
 
+    <!-- project 未就位:统一骨架。否则 isImitation 恒为 false,仿写项目会先闪出主题创作引导与「开始深度研究」 -->
+    <div v-if="!project" class="generating">
+      <el-skeleton :rows="6" animated />
+      <p class="gen-tip">
+        <el-icon class="spin"><Loading /></el-icon>
+        正在加载项目…
+      </p>
+    </div>
+
     <!-- 文章仿写模式(09-09-article-imitation):独立视图(分析中/分析结果+风格推荐/引导语) -->
-    <template v-if="isImitation">
+    <template v-else-if="isImitation">
       <!-- ① 分析中 -->
       <div v-if="generatingBrief" class="generating">
         <el-skeleton :rows="6" animated />
@@ -393,11 +402,8 @@ const deepBlueprint = ref(null)       // C3 写作蓝图
 const deepBlueprintStatus = ref('')   // REVIEWING|CONFIRMED
 const deepBlueprintQuality = ref(null)
 const deepReasoning = ref('')         // 10-02:澄清阶段 AI 思考过程(reasoning),缺失时隐藏面板
-// 文章仿写意图参数 ?gen=imitation(创建页「创建并分析原文」):仅清理 query(仿写交互不变);
-// 分析请求由 ProjectEdit 在创建后直发,详情页以 project.status(GENERATING_BRIEF)为事实源展示进度
-if (route.query.gen === 'imitation') {
-  router.replace({ query: { ...route.query, gen: undefined } })
-}
+// 文章仿写分析请求由 ProjectEdit 在创建后直发,详情页以 project.status(GENERATING_BRIEF)为事实源展示进度,
+// 不再依赖 ?gen=imitation 意图参数(模式统一由 project.genSource 判定)。
 // 「重新研究生成」:旧 brief 仍在 currentBriefId 上,重启期间须跳过「简报正文」分支优先走深度流程;
 // 记下重启前的 currentBriefId,新简报落库(currentBriefId 变化)后退出重启态
 const restarting = ref(false)
@@ -711,6 +717,8 @@ function syncHeader() {
   if (!header) return
   const im = isImitation.value
   header.crumbs = [{ label: '项目' }, { label: im ? '原文分析' : '简报' }]
+  // project 未就位时不注册主操作:此时 isImitation 恒 false,提前挂「开始深度研究」会让仿写项目误触深度接口。
+  if (!props.project) { header.actions = []; return }
   const acts = []
   // 认知流程(10-03 C5):按 deepStage 给出阶段唯一主操作
   const inBlueprintReview = deepActive.value && deepStage.value === 'BLUEPRINT_REVIEW'
@@ -746,7 +754,7 @@ function syncHeader() {
 }
 syncHeader()
 watch([isImitation, canRegenerateBrief, canGoVersions, canViewVersions, deepBusy, imitationBusy, generatingBrief, deepActive, deepStage,
-  deepBlueprintStatus, restarting, () => brief.value,
+  deepBlueprintStatus, restarting, () => brief.value, () => !!props.project,
   () => `${props.project?.lastBriefError || ''}|${props.project?.status || ''}`], syncHeader)
 </script>
 

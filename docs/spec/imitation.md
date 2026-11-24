@@ -62,8 +62,8 @@
 
 ## 5. 前端
 
-- `ProjectEdit.vue`：区块 00「创作方式」radio-button（主题创作默认 / 文章仿写）；仿写分支：`topic` 语义改「任务名」、原文 textarea 必填 ≤20000 字带字数统计、隐藏深度研究提示；「创建并分析原文」创建后跳详情页带 `?gen=imitation` 并直发 analyze（失败页面内重试）；切回主题创作清空原文。
-- `StepBrief.vue`：仿写模式（`project.genSource` 判定）标题改「原文分析」；独立视图（分析中 skeleton / 引导语含 `lastBriefError` / 分析结果卡题材·结构·句式 + 风格推荐卡 ≤3 个附匹配度%与理由，点「采用」带 `?adoptStyle=` 跳版本步并自动预选）；「重新分析」仅 READY；空推荐时引导去风格库不阻断。
+- `ProjectEdit.vue`：区块 00「创作方式」radio-button（主题创作默认 / 文章仿写）；仿写分支：`topic` 语义改「任务名」、原文 textarea 必填 ≤20000 字带字数统计、隐藏深度研究提示；`doSave` 随创建提交 `imitationText`（仅 IMITATION）并校验 `res.code`，业务失败留在创建页提示、不导航；「创建并分析原文」创建成功后跳详情页（不带意图参数，模式由 `project.genSource` 判定）并直发 analyze（失败页面内重试）；切回主题创作清空原文。
+- `StepBrief.vue`：`project` 未就位时只渲染加载骨架（不渲染任何模式引导/主操作，避免仿写项目闪出「开始深度研究」）；仿写模式（`project.genSource` 判定）标题改「原文分析」；独立视图（分析中 skeleton / 引导语含 `lastBriefError` / 分析结果卡题材·结构·句式 + 风格推荐卡 ≤3 个附匹配度%与理由，推荐风格在版本页高亮）；「重新分析」仅 READY；空推荐时引导去风格库不阻断。
 - `StepVersions.vue`：仿写分支——原文摘要折叠卡、推荐风格「推荐」角标（`styleRecommendations`）、生成走 `generateVersions`（非深度逐风格）、版本卡相似度行（`(score*100).toFixed(1)%` + 阈值色 ≥0.60 红「与原文过度相似，建议修改」/0.40~0.60 黄/<0.40 绿 + 重复片段明细可折叠含 `maxRunLength≥13` 提示）。
 - `constants/project.js` **零改动**（状态机不动）。
 
