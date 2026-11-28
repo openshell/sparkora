@@ -85,4 +85,18 @@ public class CarFactController {
     public R<Map<String, Object>> backfill() {
         return R.ok(factService.backfill());
     }
+
+    /** 字典重分类（幂等，ADMIN）：长尾键补维度/方向/解析口径，策展键不动。 */
+    @PostMapping("/dict/reclassify")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> reclassify() {
+        return R.ok(factService.reclassify());
+    }
+
+    /** 字典质量体检（只读）：维度/tier 分布、缺口 TopN、排除清单。 */
+    @GetMapping("/dict/stats")
+    @PreAuthorize("hasAnyRole('ADMIN','EDITOR','VIEWER')")
+    public R<Map<String, Object>> dictStats() {
+        return R.ok(factService.dictStats());
+    }
 }

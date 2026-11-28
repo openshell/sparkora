@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -369,7 +371,7 @@ public class CarFactService {
         int modelUpdated = 0;
         int versionUpdated = 0;
         int priceUpserted = 0;
-        Set<String> unmapped = new TreeSet<>();
+        Map<String, String> unmapped = new TreeMap<>();
         for (CarModelEntity m : models) {
             ModelData d = load(m.getId());
             if (d == null) continue;
@@ -401,8 +403,12 @@ public class CarFactService {
                 if (v.getPrice() != null && upsertGuidePrice(v)) priceUpserted++;
             }
             for (Map<String, CarParamCleanEntity> raw : d.cleans.values()) {
-                for (String key : raw.keySet()) {
-                    if (!dict.byKey.containsKey(key) && !dict.aliasToKey.containsKey(key)) unmapped.add(key);
+                for (CarParamCleanEntity c : raw.values()) {
+                    String key = c.getParamKey();
+                    if (key == null) continue;
+                    if (!dict.byKey.containsKey(key) && !dict.aliasToKey.containsKey(key)) {
+                        unmapped.putIfAbsent(key, c.getValueType());
+                    }
                 }
             }
         }
@@ -413,7 +419,7 @@ public class CarFactService {
         out.put("versionUpdated", versionUpdated);
         out.put("priceUpserted", priceUpserted);
         out.put("dictInserted", dictInserted);
-        out.put("unmappedKeys", new ArrayList<>(unmapped));
+        out.put("unmappedKeys", new ArrayList<>(unmapped.keySet()));
         return out;
     }
 
@@ -441,23 +447,147 @@ public class CarFactService {
         return false;
     }
 
-    private int insertDictPlaceholders(Set<String> keys) {
+    private int insertDictPlaceholders(Map<String, String> keyToValueType) {
         int n = 0;
-        for (String key : keys) {
+        for (Map.Entry<String, String> en : keyToValueType.entrySet()) {
             try {
-                CarParamDictEntity e = new CarParamDictEntity();
-                e.setCanonicalKey(key);
-                e.setDisplayName(key);
-                e.setDimension("NONE");
-                e.setCreatedAt(java.time.LocalDateTime.now());
-                e.setUpdatedAt(java.time.LocalDateTime.now());
-                dictMapper.insert(e);
+                dictMapper.insert(newDictRow(en.getKey(), en.getValue()));
                 n++;
             } catch (Exception ex) {
-                log.debug("字典占位插入跳过 key={}: {}", key, ex.getMessage());
+                log.debug("字典占位插入跳过 key={}: {}", en.getKey(), ex.getMessage());
             }
         }
         return n;
+    }
+
+    /** 按规则分类新建字典行（11-28-car-dict-scoring）：长尾键也有维度/方向/解析口径，或显式排除。 */
+    private static CarParamDictEntity newDictRow(String key, String valueType) {
+        ParamDictClassifier.Decision c = ParamDictClassifier.classify(key, valueType);
+        CarParamDictEntity e = new CarParamDictEntity();
+        e.setCanonicalKey(key);
+        e.setDisplayName(key);
+        e.setValueType(valueType);
+        e.setDimension(c.dimension());
+        e.setDecisionWeight(c.excluded() ? null : BigDecimal.valueOf(c.weight()));
+        e.setAppliesTo(ParamDictClassifier.appliesTo(key));
+        e.setHigherBetter(c.higherBetter());
+        e.setParseMode(c.parseMode());
+        e.setScoringTier(c.tier());
+        e.setExcludedReason(c.excludedReason());
+        e.setCreatedAt(java.time.LocalDateTime.now());
+        e.setUpdatedAt(java.time.LocalDateTime.now());
+        return e;
+    }
+
+    /**
+     * 字典重分类（11-28-car-dict-scoring，ADMIN，幂等）。
+     *
+     * <p>把清洗表里出现过的键按 {@link ParamDictClassifier} 规则补维度/方向/解析口径：
+     * 策展键（tier 1/2）与已显式排除（tier 0）的键不动，只处理未映射与长尾键。
+     * 返回本次归类统计，供运维判断字典质量。
+     */
+    public Map<String, Object> reclassify() {
+        List<Map<String, Object>> stats = cleanMapper.keyStats();
+        Dict dict = loadDict();
+        int inserted = 0, updated = 0, curated = 0, excluded = 0, keptNone = 0, mapped = 0;
+        for (Map<String, Object> row : stats) {
+            String key = row.get("paramKey") == null ? null : String.valueOf(row.get("paramKey"));
+            if (key == null || key.isBlank()) continue;
+            String valueType = row.get("valueType") == null ? null : String.valueOf(row.get("valueType"));
+            CarParamDictEntity existing = dict.byKey.get(key);
+            if (existing == null) {
+                dictMapper.insert(newDictRow(key, valueType));
+                inserted++;
+                ParamDictClassifier.Decision d = ParamDictClassifier.classify(key, valueType);
+                if (d.excluded()) excluded++;
+                else if ("NONE".equals(d.dimension())) keptNone++;
+                else mapped++;
+                continue;
+            }
+            int tier = DictWeights.tierOf(existing);
+            if (tier == 0) {
+                excluded++;
+                continue;   // 已显式排除
+            }
+            boolean alreadyMapped = existing.getDimension() != null && !"NONE".equals(existing.getDimension());
+            if (alreadyMapped) {
+                curated++;
+                continue;   // 已归类（人工策展或上次归类结果），不覆盖
+            }
+            ParamDictClassifier.Decision d = ParamDictClassifier.classify(key, valueType);
+            UpdateWrapper<CarParamDictEntity> u = new UpdateWrapper<CarParamDictEntity>()
+                    .eq("id", existing.getId())
+                    .set("dimension", d.dimension())
+                    .set("scoring_tier", d.tier())
+                    .set("decision_weight", d.excluded() ? BigDecimal.ZERO : BigDecimal.valueOf(d.weight()))
+                    .set("updated_at", LocalDateTime.now());
+            if (d.higherBetter() != null) u.set("higher_better", d.higherBetter());
+            if (d.parseMode() != null) u.set("parse_mode", d.parseMode());
+            if (d.excludedReason() != null) u.set("excluded_reason", d.excludedReason());
+            if (existing.getValueType() == null && valueType != null) u.set("value_type", valueType);
+            dictMapper.update(null, u);
+            updated++;
+            if (d.excluded()) excluded++;
+            else if ("NONE".equals(d.dimension())) keptNone++;
+            else mapped++;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("keys", stats.size());
+        out.put("inserted", inserted);
+        out.put("updated", updated);
+        out.put("curatedUntouched", curated);
+        out.put("mapped", mapped);
+        out.put("excluded", excluded);
+        out.put("keptNone", keptNone);
+        return out;
+    }
+
+    /**
+     * 字典质量体检（只读）：维度/tier 分布、缺口 TopN（按出现广度）、显式排除清单。
+     * 让「三层治理」可度量，而不是靠感觉判断覆盖够不够。
+     */
+    public Map<String, Object> dictStats() {
+        List<CarParamDictEntity> rows = dictMapper.selectList(new QueryWrapper<>());
+        Map<String, Integer> byDimension = new TreeMap<>();
+        Map<String, Integer> byTier = new TreeMap<>();
+        List<Map<String, Object>> excludedList = new ArrayList<>();
+        List<Map<String, Object>> noneTop = new ArrayList<>();
+        Set<String> scoredKeys = new java.util.HashSet<>();
+        Set<String> excludedKeys = new java.util.HashSet<>();
+        for (CarParamDictEntity d : rows) {
+            String dim = d.getDimension() == null ? "NONE" : d.getDimension();
+            byDimension.merge(dim, 1, Integer::sum);
+            byTier.merge(String.valueOf(DictWeights.tierOf(d)), 1, Integer::sum);
+            if (DictWeights.tierOf(d) == 0) {
+                excludedKeys.add(d.getCanonicalKey());
+                excludedList.add(Map.of("key", d.getCanonicalKey(),
+                        "reason", d.getExcludedReason() == null ? "" : d.getExcludedReason()));
+            } else if (!"NONE".equals(dim)) {
+                scoredKeys.add(d.getCanonicalKey());
+            }
+        }
+        for (Map<String, Object> row : cleanMapper.keyStats()) {
+            String key = row.get("paramKey") == null ? null : String.valueOf(row.get("paramKey"));
+            if (key == null || scoredKeys.contains(key) || excludedKeys.contains(key)) continue;
+            noneTop.add(Map.of("key", key,
+                    "valueType", row.get("valueType") == null ? "" : String.valueOf(row.get("valueType")),
+                    "versions", row.get("versions") == null ? 0 : row.get("versions"),
+                    "models", row.get("models") == null ? 0 : row.get("models")));
+        }
+        noneTop.sort((a, b) -> Long.compare(num(b.get("models")), num(a.get("models"))));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("keys", rows.size());
+        out.put("scoredKeys", scoredKeys.size());
+        out.put("byDimension", byDimension);
+        out.put("byTier", byTier);
+        out.put("excluded", excludedList);
+        out.put("noneTop", noneTop.size() > 30 ? noneTop.subList(0, 30) : noneTop);
+        out.put("noneKeys", noneTop.size());
+        return out;
+    }
+
+    private static long num(Object o) {
+        return o instanceof Number n ? n.longValue() : 0L;
     }
 
     // =====================================================================
@@ -469,7 +599,8 @@ public class CarFactService {
                              Map<Long, BigDecimal> prices) {
     }
 
-    private record Dict(Map<String, CarParamDictEntity> byKey, Map<String, String> aliasToKey) {
+    private record Dict(Map<String, CarParamDictEntity> byKey, Map<String, String> aliasToKey,
+                        Map<String, Double> tierFactors) {
     }
 
     private ModelData load(Long modelId) {
@@ -524,7 +655,7 @@ public class CarFactService {
             byKey.put(d.getCanonicalKey(), d);
             for (String alias : aliases(d)) aliasToKey.putIfAbsent(alias, d.getCanonicalKey());
         }
-        return new Dict(byKey, aliasToKey);
+        return new Dict(byKey, aliasToKey, DictWeights.tierFactors(rows));
     }
 
     private List<String> aliases(CarParamDictEntity d) {
@@ -641,56 +772,51 @@ public class CarFactService {
         for (Map.Entry<String, CarParamCleanEntity> e : canon.entrySet()) {
             CarParamDictEntity dk = dict.byKey.get(e.getKey());
             if (dk == null || dk.getDimension() == null || "NONE".equals(dk.getDimension())) continue;
-            TrimScorer.Metric m = metricFor(e.getValue(), dk);
+            if (DictWeights.tierOf(dk) == 0) continue;   // 显式排除（价格/列头/质保）
+            TrimScorer.Metric m = metricFor(e.getValue(), dk, dict);
             if (m != null) metrics.put(e.getKey(), m);
         }
         BigDecimal price = d.prices.getOrDefault(v.getId(), v.getPrice());
         return new TrimScorer.TrimInput(v.getId(), v.getVersionName(), price, metrics);
     }
 
-    private TrimScorer.Metric metricFor(CarParamCleanEntity c, CarParamDictEntity dict) {
+    private TrimScorer.Metric metricFor(CarParamCleanEntity c, CarParamDictEntity dk, Dict dict) {
         String key = c.getParamKey();
-        String dim = dict.getDimension();
-        double w = weight(dict).doubleValue();
+        String dim = dk.getDimension();
+        double w = DictWeights.effectiveWeight(dk, dict.tierFactors());
+        if (w <= 0) return null;
         String value = valueOf(c);
         if (value == null || value.isBlank()) return null;
 
-        Double num = number(c, key, value);
-        boolean numericish = num != null && (NUMERIC_KEYS.contains(key)
+        String parseMode = dk.getParseMode();
+        Double num = number(c, key, value, parseMode);
+        boolean numericish = num != null && (parseMode != null
+                || NUMERIC_KEYS.contains(key)
                 || "NUMBER".equals(c.getValueType()) || PARSE_NUMERIC.contains(key));
         if (numericish) {
-            boolean higher = !LOWER_BETTER.contains(key);
+            // 方向优先取字典（数据驱动）；历史行缺列时回退硬编码集合
+            boolean higher = dk.getHigherBetter() != null
+                    ? dk.getHigherBetter() : !LOWER_BETTER.contains(key);
             return new TrimScorer.Metric(dim, num, higher, w, false);
         }
         return new TrimScorer.Metric(dim, enumScore(key, value), true, w, true);
     }
 
     /** 数值解析：numericValue 优先；复合值按键规则解析（尺寸取车长、后备厢取最大容积、座椅布局取座位数）。 */
-    private Double number(CarParamCleanEntity c, String key, String value) {
+    private Double number(CarParamCleanEntity c, String key, String value, String parseMode) {
+        // 解析口径优先取字典（parse_mode）；历史行缺列时回退键规则
+        if ("FIRST_NUMBER".equals(parseMode)) return firstNumber(value);
+        if ("MAX_NUMBER".equals(parseMode)) return maxNumber(value);
+        if ("DIGIT_SUM".equals(parseMode)) return digitSum(value);
         if ("长×宽×高".equals(key)) {
             Double n = firstNumber(value);
             return n;
         }
         if ("后备厢容积".equals(key)) {
-            Matcher m = ALL_NUM.matcher(value.replace(",", ""));
-            double max = -Double.MAX_VALUE;
-            boolean any = false;
-            while (m.find()) {
-                max = Math.max(max, Double.parseDouble(m.group(1)));
-                any = true;
-            }
-            return any ? max : null;
+            return maxNumber(value);
         }
         if ("座椅布局".equals(key)) {
-            int sum = 0;
-            boolean any = false;
-            for (char ch : value.toCharArray()) {
-                if (ch >= '0' && ch <= '9') {
-                    sum += ch - '0';
-                    any = true;
-                }
-            }
-            return any ? (double) sum : null;
+            return digitSum(value);
         }
         if (c.getNumericValue() != null) return c.getNumericValue().doubleValue();
         if (NUMERIC_KEYS.contains(key) || PARSE_NUMERIC.contains(key)
@@ -698,6 +824,31 @@ public class CarFactService {
             return firstNumber(value);
         }
         return null;
+    }
+
+    /** 复合值里取最大数（后备厢容积「400/1200」→1200）。 */
+    static Double maxNumber(String value) {
+        Matcher m = ALL_NUM.matcher(value.replace(",", ""));
+        double max = -Double.MAX_VALUE;
+        boolean any = false;
+        while (m.find()) {
+            max = Math.max(max, Double.parseDouble(m.group(1)));
+            any = true;
+        }
+        return any ? max : null;
+    }
+
+    /** 数字位求和（座椅布局「2+2+2」→6 座）。 */
+    static Double digitSum(String value) {
+        int sum = 0;
+        boolean any = false;
+        for (char ch : value.toCharArray()) {
+            if (ch >= '0' && ch <= '9') {
+                sum += ch - '0';
+                any = true;
+            }
+        }
+        return any ? (double) sum : null;
     }
 
     /** 枚举/文本 → 0~1 分。 */

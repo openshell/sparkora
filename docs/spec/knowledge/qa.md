@@ -60,7 +60,8 @@ QaController ─▶ QaService.ask(sessionId, question, user)
 - **引用**：`chunkType=TRIM_FACT|TRIM_DIFF|TRIM_RECOMMEND`，`docId`=版本 id/清洗行 id；沿用 `rag_citations` JSON，前端旧 CAR 分支可直接展示。
 - **回退**：事实服务异常/无数据 → 自动走原 RAG；事实路径不调用 embedding。
 - **数据保护**：版本名续航（如「220KM卓越型」）与 CLTC 值不一致时，事实卡标注「疑似数据错位」，且 RANK **不给推荐结论**（宁可不答，不基于错位数据下结论）。
-- **2026-11-28 真机验收**：唐EV（61）「不同版本区别 + 性价比」走事实路径（`ragStatus=OK`，citations 含 `TRIM_DIFF`/`TRIM_RECOMMEND`，推荐 465 且边际 +0.07 分/万元）；秦PLUS（59）正确标注错位并拒绝给推荐；叙述题仍走 RAG（NEWS_BODY 命中）。
+- **2026-11-28 真机验收**：唐EV（61）「不同版本区别 + 性价比」走事实路径（`ragStatus=OK`，citations 含 `TRIM_DIFF`/`TRIM_RECOMMEND`，推荐 850KM后驱激光尊荣型 +0.06 分/万元）；叙述题仍走 RAG（NEWS_BODY 命中）。
+- **2026-11-28 二次验收（字典治理后）**：秦PLUS（59）错位数据已修复、不再有 caveat，性价比答 **140KM领先型**（综合分 0.66，220KM超越型 0.39 / 边际 −0.25 分·万元）——两版本差异仅为电池续航（+1.1 万元 / +80km），事实卡与 API 分数一致；同时修掉「0-100km/h 加速时间」方向反转 bug（key 连字符 vs 硬编码波浪号），该 bug 曾把更慢的版本算成动力更强。
 
 ---
 

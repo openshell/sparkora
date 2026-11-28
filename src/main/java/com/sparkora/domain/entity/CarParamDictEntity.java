@@ -29,9 +29,18 @@ public class CarParamDictEntity {
     private String valueType;
     /** PRICE / RANGE / POWER / SPACE / ADAS / COMFORT / NONE */
     private String dimension;
+    /** 同 tier 内的相对权重；实际权重按「维度 × tier」预算归一（见 DictWeights）。 */
     private BigDecimal decisionWeight;
     /** EV / DM / ALL */
     private String appliesTo;
+    /** 数值指标是否越大越好；null=非数值（枚举按 有/可选装/无 计分）。 */
+    private Boolean higherBetter;
+    /** DIRECT / FIRST_NUMBER / MAX_NUMBER / DIGIT_SUM；复合值解析口径。 */
+    private String parseMode;
+    /** 1 核心 / 2 次要 / 3 长尾 / 0 排除。 */
+    private Integer scoringTier;
+    /** tier=0 时的排除原因（非决策项）。 */
+    private String excludedReason;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     @TableLogic

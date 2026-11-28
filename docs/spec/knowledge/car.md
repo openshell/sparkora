@@ -206,7 +206,7 @@
 | `car_model.vehicle_class` / `vehicle_class_override` | 车辆类型（SUV/MPV/SEDAN/PERFORMANCE/BUSINESS/OFFROAD）；override 优先 |
 | `car_version.trim_type` / `status` | TRIM/OPTION_PACK/SPECIAL；ACTIVE/DISCONTINUED（选装包/停售不参与对比与推荐） |
 | `sparkora_car_price` | 价格类型（GUIDE/LIMITED/SUBSIDIZED）+ 生效区间；`car_version.price` 保留为指导价快照 |
-| `sparkora_car_param_dict` | 参数字典：规范键/别名/单位/维度（RANGE/POWER/SPACE/ADAS/COMFORT/NONE）/决策权重；种子 101 键，未收录键由回填补 `NONE` 占位 |
+| `sparkora_car_param_dict` | 参数字典：规范键/别名/单位/维度（RANGE/POWER/SPACE/ADAS/COMFORT/NONE）/决策权重 + **三层治理**（`scoring_tier` 1 核心/2 次要/3 长尾/0 排除、`higher_better` 方向、`parse_mode` 解析口径、`excluded_reason`）；种子 102 键（核心）+ 12 键（次要），其余由 `ParamDictClassifier` 规则归入长尾或显式排除（11-28-car-dict-scoring） |
 | `v_car_trim_overview` | 版本总览 + 有效价（价格表最低在售价，缺省回退 `version.price`）+ 车辆类型 |
 | `v_car_trim_fact` | 版本 × 清洗参数（原子事实行） |
 | `v_car_price_ladder` | 在售配置款按价格排序 + 相邻价差 |
@@ -216,8 +216,12 @@
 
 - `com.sparkora.car.fact.CarFactService`：`resolveModelId`（精确/包含取最长；同长歧义返回空，不猜）、`listTrims`、`compare`、`rank`、`coverage`、`backfill`；查值经 `answer(LOOKUP)`。
 - `VehicleClassClassifier`（纯函数，规则分类）、`TrimScorer`（纯函数：车系内 min-max + 维度权重 + 边际收益）、`FactCardRenderer`（确定性文本，每条事实带 `fact:<table>:<id>` 证据）。
-- `/api/car/facts`：`GET models/{id}/trims|compare|rank|facts|coverage`；`POST backfill`（ADMIN，幂等：车辆类型/选装包/GUIDE 价/字典占位）。
+- `/api/car/facts`：`GET models/{id}/trims|compare|rank|facts|coverage`、`GET dict/stats`（字典体检：维度/tier 分布、缺口 TopN、排除清单）；`POST backfill`（ADMIN，幂等：车辆类型/选装包/GUIDE 价/字典占位）、`POST dict/reclassify`（ADMIN，幂等：长尾键按规则补维度/方向/口径，已归类键与策展键不动）。
+- **字典三层与权重预算（11-28-car-dict-scoring）**：`TrimScorer` 的维度分是**加权平均**，往维度里堆键会稀释核心项，所以每维度按 tier 固定预算 **核心 70% / 次要 20% / 长尾 10%**（`DictWeights`，按该 tier 内声明权重分配；缺失 tier 时按比例并入其余 tier）。因此「长尾键再多也不会淹没核心键」，新增键也不会改变预算结构。
+- **RANGE/POWER 只收数值型长尾键**：续航/动力差异必须来自数值（续航/电池/功率/扭矩/加速/油耗/补能）；枚举「有/无」落在这两维几乎都是营销功能项（`前排USB充电接口`、`23kW直流充电`、`车速感应自动上锁`），会把噪音算成续航/动力差异 → 分类器保持 `NONE`（V35 已回退历史误判）。布尔类指标只在 ADAS/COMFORT 参与评分。
+- **方向与解析口径数据化**：`higher_better` 取代 `LOWER_BETTER` 硬编码（修掉 `0-100km/h加速时间` 因 key 用连字符、硬编码用波浪号而**被当成越大越好**的真实 bug）；`parse_mode` 取代 `NUMERIC_KEYS/PARSE_NUMERIC` 双白名单（`FIRST_NUMBER` 车身尺寸取车长、`MAX_NUMBER` 后备厢取最大、`DIGIT_SUM` 座椅布局取座位数、`DIRECT` 直接取 `numeric_value`）。
 - **口径**：只比较 `ACTIVE` 的 `TRIM`；同版本重复 `param_key` 按「有 > 可选装 > 无 > '-' → confidence → id」去重；`○可选装` 记 50%；缺失记中性 0.5；复合值取基础值（`7.2/4.3（四驱）`→7.2、`850/770（四驱）`→850）。
 - **评分**：家用 SUV/MPV 默认档权重 22/20/8/15/25/10（价格/续航能耗/动力/空间/智驾安全/舒适座舱）；推荐看边际收益（≥0.05 分/万元且绝对分 ≥ 最高分 85%），否则取最高分。
 - **数据保护**：版本名续航与 CLTC 值不一致（如「220KM卓越型」=140km）→ `coverage.nameValueMismatch=true` + 事实卡 caveat，且 RANK 不给推荐结论。
-- **已知限制**：参数切块仍只取第一个版本（`CarChunkService`，P2 停写参数向量块时一并清理）；历史数据错位目前只能**检出**，自动修复属 P1 校验层。
+- **字典治理验收（11-28，60 车型实测）**：参与评分键 **100 → 1,011**（tier1 102 / tier2 12 / tier3 897），`NONE` 长尾 **1,678 → 767**，显式排除 7 键。18 个抽样车系 top1 **10 个不变 / 8 个漂移**，逐条归因：`0-100km/h加速时间` 方向修正（59、52）、CLTC 续航开始真正参与 RANGE（12、24、54）、POWER 只剩数值键后的单键极端化（27、28、25）。漂移清单与判读见任务 `11-28-car-dict-scoring`。
+- **已知限制**：`applies_to`（EV/DM）目前只作分类标签，未在评分侧过滤——车系按动力型式分表建模（秦PLUS DM-i 与 EV 是两条 model 记录），混排车系极少，暂不引入车型命名启发式；参数切块仍只取第一个版本（`CarChunkService`，P2 停写参数向量块时一并清理）；历史数据错位已修复（见 §4.3），同步终态闸门（错位 → `PARTIAL`）仍属 P1。
