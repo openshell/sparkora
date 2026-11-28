@@ -144,6 +144,12 @@ sparkora:
     rag-rerank-enabled: ${AI_RAG_RERANK_ENABLED:false} # A:LLM 重排总开关(false 默认,行为与现状逐条一致)
     rag-rerank-topn: ${AI_RAG_RERANK_TOPN:20}  # A:参与重排的候选数上限(按原分取前 N,控制 token)
     rag-rerank-timeout-ms: ${AI_RAG_RERANK_TIMEOUT_MS:10000} # A:重排单次超时预算(ms,超时回退原序)
+    qa-fact-router-enabled: ${AI_QA_FACT_ROUTER_ENABLED:true} # 11-28-car-facts-p0:问答事实路由(配置类问题走结构化事实卡;false=回滚到纯 RAG)
+    # 1M 上下文模型的问答预算(2026-11-28):原 2048 tokens / 12 条 / 12000 字会截断上下文与答案
+    qa-answer-max-tokens: ${AI_QA_ANSWER_MAX_TOKENS:8192}
+    qa-fact-answer-max-tokens: ${AI_QA_FACT_ANSWER_MAX_TOKENS:16384}
+    qa-history-messages: ${AI_QA_HISTORY_MESSAGES:40}
+    qa-history-total-max: ${AI_QA_HISTORY_TOTAL_MAX:100000}
     image-min-score: ${AI_IMAGE_MIN_SCORE:0.3}  # 09-15:图片语义检索相似度门槛(图库搜索等直接检索入口;建议缺省门槛见下方 illustration-min-score)
     illustration-min-score: ${AI_ILLUSTRATION_MIN_SCORE:0.4} # 10-11:配图建议缺省相似度门槛(suggest 未显式传 minScore 时用;与图库搜索 AI_IMAGE_MIN_SCORE 解耦、独立校准)
     illustration-max-anchors: ${AI_ILLUSTRATION_MAX_ANCHORS:5} # 09-15 子C:配图建议锚点上限(取前 N 个可配图段落,避免配图过密)

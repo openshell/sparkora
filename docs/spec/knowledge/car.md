@@ -191,3 +191,32 @@
 - 全库重建的互斥全局锁 TTL 70min，车型数超 ~250 台单任务可能超 TTL（锁过期仅失去互斥保护，任务靠心跳不会被陈旧清理误杀）。运行期「当前车型」为最新采样值：逐台处理极快时轮询可能跳过中间车型展示，属可接受的采样语义。
 - 10-21 起 `params_fingerprint` 已覆盖 `goodsParams + goodsAttrList`，参数/版本独立变化可触发定向重建；存量行首次需要一次图片/参数指纹初始化（图片可走 `图片补入库`，参数在首次增量时按现有数据初始化，避免全库重清洗）。
 - 车型库图片接入文章配图**预留**（暂不开发）；图库中 `source=byd` 的车型介绍图可经来源过滤/`车型` 标签组/关键词/语义搜索检索（10-15 存量回填后），但未接入文章配图面板。
+
+---
+
+## 9. 事实层（11-28-car-facts-p0）
+
+配置/价格事实**只存关系库**，由确定性查询与视图提供；问答事实路径与后续生成链路复用，不进入向量空间（向量收缩在 P2）。
+
+### 9.1 表与视图（Flyway V31–V33）
+
+| 对象 | 说明 |
+|---|---|
+| `car_model.vehicle_class` / `vehicle_class_override` | 车辆类型（SUV/MPV/SEDAN/PERFORMANCE/BUSINESS/OFFROAD）；override 优先 |
+| `car_version.trim_type` / `status` | TRIM/OPTION_PACK/SPECIAL；ACTIVE/DISCONTINUED（选装包/停售不参与对比与推荐） |
+| `sparkora_car_price` | 价格类型（GUIDE/LIMITED/SUBSIDIZED）+ 生效区间；`car_version.price` 保留为指导价快照 |
+| `sparkora_car_param_dict` | 参数字典：规范键/别名/单位/维度（RANGE/POWER/SPACE/ADAS/COMFORT/NONE）/决策权重；种子 101 键，未收录键由回填补 `NONE` 占位 |
+| `v_car_trim_overview` | 版本总览 + 有效价（价格表最低在售价，缺省回退 `version.price`）+ 车辆类型 |
+| `v_car_trim_fact` | 版本 × 清洗参数（原子事实行） |
+| `v_car_price_ladder` | 在售配置款按价格排序 + 相邻价差 |
+| `v_car_coverage` | 每版本参数数/有效值数（P0 不含块维度） |
+
+### 9.2 服务与接口
+
+- `com.sparkora.car.fact.CarFactService`：`resolveModelId`（精确/包含取最长；同长歧义返回空，不猜）、`listTrims`、`compare`、`rank`、`coverage`、`backfill`；查值经 `answer(LOOKUP)`。
+- `VehicleClassClassifier`（纯函数，规则分类）、`TrimScorer`（纯函数：车系内 min-max + 维度权重 + 边际收益）、`FactCardRenderer`（确定性文本，每条事实带 `fact:<table>:<id>` 证据）。
+- `/api/car/facts`：`GET models/{id}/trims|compare|rank|facts|coverage`；`POST backfill`（ADMIN，幂等：车辆类型/选装包/GUIDE 价/字典占位）。
+- **口径**：只比较 `ACTIVE` 的 `TRIM`；同版本重复 `param_key` 按「有 > 可选装 > 无 > '-' → confidence → id」去重；`○可选装` 记 50%；缺失记中性 0.5；复合值取基础值（`7.2/4.3（四驱）`→7.2、`850/770（四驱）`→850）。
+- **评分**：家用 SUV/MPV 默认档权重 22/20/8/15/25/10（价格/续航能耗/动力/空间/智驾安全/舒适座舱）；推荐看边际收益（≥0.05 分/万元且绝对分 ≥ 最高分 85%），否则取最高分。
+- **数据保护**：版本名续航与 CLTC 值不一致（如「220KM卓越型」=140km）→ `coverage.nameValueMismatch=true` + 事实卡 caveat，且 RANK 不给推荐结论。
+- **已知限制**：参数切块仍只取第一个版本（`CarChunkService`，P2 停写参数向量块时一并清理）；历史数据错位目前只能**检出**，自动修复属 P1 校验层。

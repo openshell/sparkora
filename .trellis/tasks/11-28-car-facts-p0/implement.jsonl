@@ -1,0 +1,3 @@
+{"file": "docs/design/structured-facts-rag-narrative.md", "reason": "目标架构与 P0 计划（评分/证据/工具契约）"}
+{"file": "docs/spec/knowledge/car.md", "reason": "车型域切块/清洗/同步契约"}
+{"file": "docs/spec/knowledge/qa.md", "reason": "问答链路与引用契约"}

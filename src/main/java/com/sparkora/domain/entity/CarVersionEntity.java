@@ -23,6 +23,10 @@ public class CarVersionEntity {
     private BigDecimal price;       // 239900
     private String priceRemark;     // "239,900起"
     private Integer sortOrder;      // 对应 value[] 下标
+    /** TRIM=配置款 / OPTION_PACK=选装包 / SPECIAL=特别版(11-28-car-facts-p0);选装包不参与对比与推荐。 */
+    private String trimType;
+    /** ACTIVE=在售 / DISCONTINUED=停售(11-28-car-facts-p0);停售保留可查,不参与推荐。 */
+    private String status;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     @TableLogic

@@ -52,6 +52,18 @@ QaController ─▶ QaService.ask(sessionId, question, user)
 
 ---
 
+## 3.5 事实路由与结构化事实卡（11-28-car-facts-p0）
+
+- **开关**：`AI_QA_FACT_ROUTER_ENABLED`（`sparkora.ai.qa-fact-router-enabled`，默认 true）；置 false 完全回到纯 RAG（一键回滚）。
+- **路由**（`QaIntentRouter`，规则版）：识别车名 → 版本 → 参数键，判定 `RANK`（性价比/最值得/最划算…）> `COMPARE`（区别/对比/差异…）> `FACT_LOOKUP`（字典键/参数词）> `NARRATIVE`（新闻/口碑…）。`RANK` 优先是因为其事实卡同时含关键差异与推荐，覆盖「区别 + 哪个值」的复合问法；车名歧义/未识别 → NONE → 走原 RAG。
+- **事实路径**：`CarFactService.answer()` 生成确定性事实卡 → 复用 `RagResult(OK, text, 1.0, citations)` 载体 → `prompts/qa/answer-fact.st`（禁止跨版本合并数值）→ `max_tokens` 默认 **16384**（普通答案 8192；`AI_QA_FACT_ANSWER_MAX_TOKENS`/`AI_QA_ANSWER_MAX_TOKENS` 可调，1M 上下文模型下原 2048 会被 `finish_reason=length` 截断）。
+- **引用**：`chunkType=TRIM_FACT|TRIM_DIFF|TRIM_RECOMMEND`，`docId`=版本 id/清洗行 id；沿用 `rag_citations` JSON，前端旧 CAR 分支可直接展示。
+- **回退**：事实服务异常/无数据 → 自动走原 RAG；事实路径不调用 embedding。
+- **数据保护**：版本名续航（如「220KM卓越型」）与 CLTC 值不一致时，事实卡标注「疑似数据错位」，且 RANK **不给推荐结论**（宁可不答，不基于错位数据下结论）。
+- **2026-11-28 真机验收**：唐EV（61）「不同版本区别 + 性价比」走事实路径（`ragStatus=OK`，citations 含 `TRIM_DIFF`/`TRIM_RECOMMEND`，推荐 465 且边际 +0.07 分/万元）；秦PLUS（59）正确标注错位并拒绝给推荐；叙述题仍走 RAG（NEWS_BODY 命中）。
+
+---
+
 ## 4. 接口契约（`/api/qa`，全部 `R<T>` + 方法级 `@PreAuthorize`）
 
 | 方法 | 路径 | 权限 | 入参 | 返回 |

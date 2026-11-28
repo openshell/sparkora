@@ -4,12 +4,16 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sparkora.ai.AiClient;
+import com.sparkora.car.fact.CarFactService;
+import com.sparkora.car.fact.FactModels;
 import com.sparkora.car.service.CarRagService;
+import com.sparkora.config.AiProperties;
 import com.sparkora.domain.entity.QaMessageEntity;
 import com.sparkora.domain.entity.QaSessionEntity;
 import com.sparkora.mapper.QaMessageMapper;
 import com.sparkora.mapper.QaSessionMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -54,6 +58,11 @@ public class QaService {
     static final int RAG_TOPK = 8;
     /** 合成答案 max_tokens。 */
     static final int ANSWER_MAX_TOKENS = 2048;
+    /**
+     * 事实路径答案 max_tokens(11-28-car-facts-p0):事实卡对比题需要输出多行差异 + 推荐理由,
+     * 2048 实测会被 finish_reason=length 截断(content 为空);4096 留足余量。
+     */
+    static final int FACT_ANSWER_MAX_TOKENS = 4096;
     /** 会话标题自动生成截断。 */
     static final int TITLE_MAX = 50;
     /** 单条答案配图数上限（09-15 qa-auto-illustrate；产品展示决策，防刷屏——不值得配置化）。 */
@@ -65,16 +74,32 @@ public class QaService {
     private final QaImageRefService imageRefService;
     private final AiClient aiClient;
     private final ObjectMapper json;
+    /** 事实路由(11-28-car-facts-p0);兼容构造器为 null 时恒走原 RAG。 */
+    private final QaIntentRouter intentRouter;
+    private final CarFactService factService;
+    private final AiProperties aiProps;
 
+    @Autowired
     public QaService(QaSessionMapper sessionMapper, QaMessageMapper messageMapper,
                      CarRagService ragService, QaImageRefService imageRefService,
-                     AiClient aiClient, ObjectMapper json) {
+                     AiClient aiClient, ObjectMapper json,
+                     QaIntentRouter intentRouter, CarFactService factService, AiProperties aiProps) {
         this.sessionMapper = sessionMapper;
         this.messageMapper = messageMapper;
         this.ragService = ragService;
         this.imageRefService = imageRefService;
         this.aiClient = aiClient;
         this.json = json;
+        this.intentRouter = intentRouter;
+        this.factService = factService;
+        this.aiProps = aiProps;
+    }
+
+    /** 兼容构造器(既有单测直 new):不装配事实路由,行为与改造前一致。 */
+    public QaService(QaSessionMapper sessionMapper, QaMessageMapper messageMapper,
+                     CarRagService ragService, QaImageRefService imageRefService,
+                     AiClient aiClient, ObjectMapper json) {
+        this(sessionMapper, messageMapper, ragService, imageRefService, aiClient, json, null, null, null);
     }
 
     /** 历史消息(轻量投影,供多轮 messages 组装与窗口截断)。 */
@@ -135,19 +160,56 @@ public class QaService {
         }
         String searchQuery = buildSearchQuery(q, recentUserQuestions);
 
-        // 2) 跨三域检索(不改检索语义;锚点为 null;不读 kb_enabled)
-        CarRagService.RagResult rag = ragService.retrieveForGeneration(searchQuery, RAG_TOPK, null);
+        // 2) 事实优先(11-28-car-facts-p0):配置类问题走结构化事实卡;其余/失败回退统一检索
+        CarRagService.RagResult rag = null;
+        boolean factPath = false;
+        if (intentRouter != null && factService != null && aiProps != null && aiProps.isQaFactRouterEnabled()) {
+            try {
+                QaIntentRouter.Route route = intentRouter.route(searchQuery);
+                if (route.isFact()) {
+                    FactModels.QuestionType type = switch (route.intent()) {
+                        case COMPARE -> FactModels.QuestionType.COMPARE;
+                        case RANK -> FactModels.QuestionType.RANK;
+                        default -> FactModels.QuestionType.LOOKUP;
+                    };
+                    CarFactService.FactAnswer fa = factService.answer(new FactModels.FactQuestion(
+                            type, route.modelId(), route.trimIds(), route.keys()));
+                    if (fa != null && fa.ok()) {
+                        rag = new CarRagService.RagResult(CarRagService.RagStatus.OK,
+                                fa.text(), fa.citations().size(), 1.0, "", fa.citations());
+                        factPath = true;
+                        log.info("问答走事实路径 intent={} model={} trims={} keys={}", route.intent(),
+                                route.modelId(), route.trimIds(), route.keys());
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("事实路径失败,回退统一检索: {}", e.getMessage());
+            }
+        }
+        if (rag == null) {
+            rag = ragService.retrieveForGeneration(searchQuery, RAG_TOPK, null);
+        }
 
         // 3) 历史窗口(契约不变:HISTORY_MAX_MESSAGES/单条截断/总长丢最旧;纯静态,已单测)
         List<Map<String, String>> historyWindow = new ArrayList<>();
-        for (HistoryMessage h : windowHistory(history)) {
+        int histMax = (aiProps != null && aiProps.getQaHistoryMessages() > 0)
+                ? aiProps.getQaHistoryMessages() : HISTORY_MAX_MESSAGES;
+        int histTotal = (aiProps != null && aiProps.getQaHistoryTotalMax() > 0)
+                ? aiProps.getQaHistoryTotalMax() : HISTORY_TOTAL_MAX;
+        for (HistoryMessage h : windowHistory(history, histMax, histTotal)) {
             historyWindow.add(Map.of("role", h.role(), "content", h.content()));
         }
 
         // 4) AI 合成(C4:走 ChatMemory advisor 装配历史;非 JSON;失败抛 AiException,
         //    由控制器映射 500,不落半截消息)。DB 仍是历史唯一权威,memory 仅本轮局部装配。
+        int answerTokens = factPath
+                ? ((aiProps != null && aiProps.getQaFactAnswerMaxTokens() > 0)
+                    ? aiProps.getQaFactAnswerMaxTokens() : FACT_ANSWER_MAX_TOKENS)
+                : ((aiProps != null && aiProps.getQaAnswerMaxTokens() > 0)
+                    ? aiProps.getQaAnswerMaxTokens() : ANSWER_MAX_TOKENS);
         String answer = aiClient.chatWithMemory(
-                String.valueOf(sessionId), buildSystemPrompt(rag), q, historyWindow, ANSWER_MAX_TOKENS).content();
+                String.valueOf(sessionId), buildSystemPrompt(rag, factPath), q, historyWindow,
+                answerTokens).content();
 
         // 4.5) 解析答案配图(只读附加展示;失败仅 warn,答案可用性优先——绝不阻断)
         //      新闻关联图(命中 NEWS 引用)+ 图片意图问法的语义检索图,合并去重后落 image_refs。
@@ -212,12 +274,22 @@ public class QaService {
      * 系统提示:角色定位 + 答案铁律 + 知识上下文(OK 时注入;非 OK 标注降级,让模型回答「知识库未覆盖」)。
      */
     static String buildSystemPrompt(CarRagService.RagResult rag) {
+        return buildSystemPrompt(rag, false);
+    }
+
+    /**
+     * 系统提示:角色定位 + 答案铁律 + 知识上下文(OK 时注入;非 OK 标注降级,让模型回答「知识库未覆盖」)。
+     *
+     * @param factPath true=本轮上下文是结构化事实卡,使用 qa/answer-fact.st(禁止跨版本合并数值)
+     */
+    static String buildSystemPrompt(CarRagService.RagResult rag, boolean factPath) {
         // C1:固定指令外置模板 prompts/qa/answer-system.st;知识上下文(OK 注入资料 / 非 OK 降级说明)
         // 作为 {{knowledge}} 变量传入,动态块仍由 Java 组装(输出逐字等价旧实现)。
         String knowledge = (rag != null && rag.ok() && rag.context() != null && !rag.context().isBlank())
                 ? rag.context()
                 : degradeNote(rag == null ? null : rag.status());
-        return com.sparkora.ai.PromptTemplateLoader.render("qa/answer-system.st",
+        String template = factPath ? "qa/answer-fact.st" : "qa/answer-system.st";
+        return com.sparkora.ai.PromptTemplateLoader.render(template,
                 java.util.Map.of("knowledge", knowledge));
     }
 
@@ -258,8 +330,13 @@ public class QaService {
      * 总长 ≤ HISTORY_TOTAL_MAX(从新到旧累加,超限丢最旧),返回时间升序投影。
      */
     static List<HistoryMessage> windowHistory(List<QaMessageEntity> all) {
+        return windowHistory(all, HISTORY_MAX_MESSAGES, HISTORY_TOTAL_MAX);
+    }
+
+    /** 历史窗口(可配置版):最近 maxMessages 条,单条截断 HISTORY_MSG_MAX,总长 ≤ totalMax,返回时间升序投影。 */
+    static List<HistoryMessage> windowHistory(List<QaMessageEntity> all, int maxMessages, int totalMax) {
         if (all == null || all.isEmpty()) return List.of();
-        int from = Math.max(0, all.size() - HISTORY_MAX_MESSAGES);
+        int from = Math.max(0, all.size() - Math.max(1, maxMessages));
         List<QaMessageEntity> tail = all.subList(from, all.size());
         java.util.LinkedList<HistoryMessage> out = new java.util.LinkedList<>();
         int total = 0;
@@ -267,7 +344,7 @@ public class QaService {
             QaMessageEntity m = tail.get(i);
             String c = m.getContent() == null ? "" : m.getContent();
             if (c.length() > HISTORY_MSG_MAX) c = c.substring(0, HISTORY_MSG_MAX);
-            if (total + c.length() > HISTORY_TOTAL_MAX) break;   // 超限丢最旧(更旧的优先级更低)
+            if (total + c.length() > Math.max(1, totalMax)) break;   // 超限丢最旧(更旧的优先级更低)
             out.addFirst(new HistoryMessage(m.getRole(), c));
             total += c.length();
         }

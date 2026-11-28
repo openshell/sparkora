@@ -52,6 +52,10 @@ public class CarModelEntity {
     private String imageFingerprint;
     /** 参数域指纹(10-21):SHA-256(goodsParams + goodsAttrList),用于「只改参数」定向重建。 */
     private String paramsFingerprint;
+    /** 车辆类型规则分类(11-28-car-facts-p0):SUV/MPV/SEDAN/PERFORMANCE/BUSINESS/OFFROAD;NULL=未分类。 */
+    private String vehicleClass;
+    /** 人工覆盖的车辆类型;非空时优先于 vehicleClass。 */
+    private String vehicleClassOverride;
     private String syncStatus;     // PENDING/SYNCING/SUCCESS/FAILED
     /** 官网数据源状态(10-21):OK / EMPTY / INCOMPLETE / STALE;NULL = 存量未标记。 */
     private String sourceState;

@@ -68,6 +68,22 @@ public class AiProperties {
      */
     private long ragRerankTimeoutMs = 10000;
 
+    /**
+     * 问答事实路由开关(11-28-car-facts-p0):true=配置类问题(查值/对比/推荐)走结构化事实卡,
+     * 叙述类仍走 RAG;false=完全回到改造前行为(一键回滚)。默认 true。
+     */
+    private boolean qaFactRouterEnabled = true;
+
+    // ==================== 问答上下文预算（1M 上下文模型，2026-11-28） ====================
+    /** 问答普通答案 max_tokens；默认 8192（原 2048 会因 reasoning/长表格被截断）。 */
+    private int qaAnswerMaxTokens = 8192;
+    /** 问答事实卡答案 max_tokens；默认 16384（对比题输出长，实测 16384 仍 < 4s 完成）。 */
+    private int qaFactAnswerMaxTokens = 16384;
+    /** 问答历史窗口条数；默认 40（原 12）。 */
+    private int qaHistoryMessages = 40;
+    /** 问答历史总字符上限；默认 100000（原 12000）。 */
+    private int qaHistoryTotalMax = 100000;
+
     /** 图片语义检索相似度门槛（09-15 img-semantic-search）:低于该余弦相似度的图片命中被过滤;默认 0.3（对齐 AI_RAG_MIN_SCORE）。
      *  作用域仅**图库搜索**（{@code POST /api/images/search} 及问答语义配图等直接检索入口）;
      *  配图建议缺省门槛另见 {@link #illustrationMinScore}（10-11 img-suggest-threshold 解耦）。 */
