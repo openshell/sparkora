@@ -62,3 +62,10 @@
 - 数据修复：`CLEAN_BACKFILL(force=true)` 重跑 50 台（逻辑删旧 + 插新，active 43,627 行）；`VECTOR_REBUILD` 定向 17 台成功 17/17。
 - 验证：17 台 `coverage.nameValueMismatch` 全 0；59 推荐 **220KM超越型**（0.59，边际 +0.12 分/万元）；61 仍推荐 465。
 - 例外：2026款海狮06EV（11）的 4 个「天神之眼B」版本在 params「车型」行没有对应列（源缺列），无参数可清洗，非错位。
+
+## 版本展示顺序（2026-11-28，后续提交）
+
+- 现象：`/car/59` 版本条依次为「220KM卓越型、140KM领先型、220KM超越型」，与价格顺序不符。
+- 根因：`sort_order` 的语义是数据源 goodsParams「车型」行**列顺序**（清洗按列名对齐的兜底依据），与价格无关；详情页 `detail()` 与事实层都直接 `orderByAsc("sort_order")` 展示。存量行还停留在修复前的 attrs 顺序（`CLEAN_BACKFILL` 不重写版本表），两层原因叠加。
+- 修复：新增 `CarVersionOrder.BY_PRICE_ASC`（价格升序 → 无价格最后 → `sort_order` → `id`），`CarModelService.detail` 与 `CarFactService.versions()` 统一采用；`sort_order` 保留为源列顺序，展示不再依赖。详情页默认选中 = 最低价版本（`versions[0]`）。
+- 验证：59 → 140KM领先型(7.99万)/220KM超越型(9.09万)/220KM卓越型(10.09万)；61、24、11 均为价格升序；`rank` 推荐结论不变（59 仍推荐 220KM超越型 0.59 / +0.12 分·万元）。
