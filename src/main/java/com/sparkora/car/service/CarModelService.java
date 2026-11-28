@@ -369,8 +369,9 @@ public class CarModelService {
         fillImageUrls(m);
         CarModelDetailDto dto = new CarModelDetailDto();
         dto.setModel(m);
-        List<CarVersionEntity> versions = versionMapper.selectList(
-                new QueryWrapper<CarVersionEntity>().eq("model_id", id).orderByAsc("sort_order"));
+        // 展示顺序按价格升序（sort_order 只是数据源列顺序，与价格无关）；详情页版本条/默认版本都依赖此顺序。
+        List<CarVersionEntity> versions = CarVersionOrder.sortByPrice(new ArrayList<>(versionMapper.selectList(
+                new QueryWrapper<CarVersionEntity>().eq("model_id", id).orderByAsc("sort_order"))));
         dto.setVersions(versions);
         // 确定展示清洗参数的版本
         Long targetVersion = versionId;

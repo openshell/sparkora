@@ -53,3 +53,12 @@
 2. **P1**：生成链路（简报/正文）尚未注入 FactCard。
 3. **P2**：`CarChunkService` 仍只切第一个版本；参数向量块停写与清理未做（问答已不依赖）。
 4. 字典 1677 个占位键仍为 `dimension=NONE`，需按需补维度/权重（coverage 可观测）。
+
+## 版本-参数错位修复（2026-11-28，后续提交）
+
+- 根因：`goodsAttrList` 与 `goodsParams` 的版本列顺序不一致（秦PLUS 59：attrs `[卓越,领先,超越]`，params「车型」行 `[领先,超越,卓越]`）；`persistVersions` 按 attrs 写 `sort_order`，`cleanForModel` 按 `values_json` 下标对齐 → 整列串版。
+- 代码：`cleanForModel` 按「车型」列头名建立「版本→值列」映射（缺失回退下标 + WARN）；`persistVersions` 按列头重排 `sort_order`；清洗后校验「版本名续航 vs CLTC」（复合值任一数字匹配即一致）。
+- 范围：61 台中 17 台真实顺序不一致；其余为命名/空格差异。
+- 数据修复：`CLEAN_BACKFILL(force=true)` 重跑 50 台（逻辑删旧 + 插新，active 43,627 行）；`VECTOR_REBUILD` 定向 17 台成功 17/17。
+- 验证：17 台 `coverage.nameValueMismatch` 全 0；59 推荐 **220KM超越型**（0.59，边际 +0.12 分/万元）；61 仍推荐 465。
+- 例外：2026款海狮06EV（11）的 4 个「天神之眼B」版本在 params「车型」行没有对应列（源缺列），无参数可清洗，非错位。

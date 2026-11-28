@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sparkora.car.service.CarRagService;
+import com.sparkora.car.service.CarVersionOrder;
 import com.sparkora.domain.entity.CarModelEntity;
 import com.sparkora.domain.entity.CarParamCleanEntity;
 import com.sparkora.domain.entity.CarParamDictEntity;
@@ -493,8 +494,10 @@ public class CarFactService {
     }
 
     private List<CarVersionEntity> versions(Long modelId) {
-        return versionMapper.selectList(new QueryWrapper<CarVersionEntity>()
-                .eq("model_id", modelId).orderByAsc("sort_order").orderByAsc("id"));
+        // 事实/对比/推荐列表统一按价格升序（相邻档=相邻价格档，边际收益口径更直观）
+        return CarVersionOrder.sortByPrice(new ArrayList<>(versionMapper.selectList(
+                new QueryWrapper<CarVersionEntity>()
+                        .eq("model_id", modelId).orderByAsc("sort_order").orderByAsc("id"))));
     }
 
     private Map<Long, BigDecimal> loadPrices(List<CarVersionEntity> versions) {
