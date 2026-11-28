@@ -24,6 +24,8 @@ class VersionAlignTest {
         assertTrue(VersionAlign.rangeMismatch("140KM领先型", "220"));
         assertFalse(VersionAlign.rangeMismatch("850KM后驱激光尊荣型", "850"));
         assertFalse(VersionAlign.rangeMismatch("730KM后驱尊贵型", "730/770（四驱）"));
+        assertFalse(VersionAlign.rangeMismatch("245KM舒适型", "230/245(长续航模式)"));
+        assertTrue(VersionAlign.rangeMismatch("125KM舒适型", "230/245(长续航模式)"));
         assertFalse(VersionAlign.rangeMismatch("无续航标注", "140"));
     }
 }

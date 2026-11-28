@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 public final class VersionAlign {
 
     private static final Pattern RANGE_IN_NAME = Pattern.compile("(\\d{3,4})\\s*KM", Pattern.CASE_INSENSITIVE);
-    private static final Pattern FIRST_NUM = Pattern.compile("(\\d+(?:\\.\\d+)?)");
+    private static final Pattern ANY_NUM = Pattern.compile("(\\d+(?:\\.\\d+)?)");
     private static final Pattern TRAILING_PAREN = Pattern.compile("\\([^)]*\\)$");
 
     private VersionAlign() {
@@ -28,17 +28,20 @@ public final class VersionAlign {
     }
 
     /**
-     * 版本名里的续航（如「220KM卓越型」）与 CLTC 值是否明显不一致（>1km）。
-     * 用于清洗后告警与事实卡 caveat；不做静默修正。
+     * 版本名里的续航（如「220KM卓越型」）与 CLTC 值是否明显不一致。
+     * 复合值（如「230/245(长续航模式)」「850/770（四驱）」）只要**任一数字**与版本名一致即视为一致。
      */
     public static boolean rangeMismatch(String versionName, String cltcValue) {
         if (versionName == null || versionName.isBlank() || cltcValue == null || cltcValue.isBlank()) return false;
         Matcher m = RANGE_IN_NAME.matcher(versionName);
         if (!m.find()) return false;
         double expected = Double.parseDouble(m.group(1));
-        Matcher n = FIRST_NUM.matcher(cltcValue.replace(",", ""));
-        if (!n.find()) return false;
-        double actual = Double.parseDouble(n.group(1));
-        return Math.abs(actual - expected) > 1;
+        Matcher n = ANY_NUM.matcher(cltcValue.replace(",", ""));
+        boolean any = false;
+        while (n.find()) {
+            any = true;
+            if (Math.abs(Double.parseDouble(n.group(1)) - expected) <= 1) return false;
+        }
+        return any;
     }
 }

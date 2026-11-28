@@ -830,14 +830,9 @@ public class CarFactService {
         return m.find() ? Double.parseDouble(m.group(1)) : null;
     }
 
-    /** 版本名续航（如「220KM卓越型」）与 CLTC 值是否明显不一致（疑似数据错位，不做静默修正）。 */
+    /** 版本名续航（如「220KM卓越型」）与 CLTC 值是否明显不一致（委托 VersionAlign，支持复合值）。 */
     static boolean nameValueMismatch(String versionName, String cltcValue) {
-        if (versionName == null || cltcValue == null) return false;
-        Matcher m = Pattern.compile("(\\d{3,4})\\s*KM", Pattern.CASE_INSENSITIVE).matcher(versionName);
-        if (!m.find()) return false;
-        double nameNum = Double.parseDouble(m.group(1));
-        Double val = firstNumber(cltcValue);
-        return val != null && Math.abs(val - nameNum) > 1;
+        return com.sparkora.car.service.VersionAlign.rangeMismatch(versionName, cltcValue);
     }
 
     private static String cut(String s, int max) {
