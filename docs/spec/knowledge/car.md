@@ -111,7 +111,7 @@
 - **补清洗**：`CarCleanRepairService.cleanOne/cleanMissing` 只读库内 `car_param` 重跑 `cleanForModel`，不请求官网、不重建图片；批量只处理 `params>0 && cleans=0`，失败逐台记录、不中断。
 - **删除保护**：`cleanForModel` 先读参数/版本，参数或版本为空时保留旧清洗，不执行 delete；所有参数值均为空同样保留。
 - **成功口径**：全量同步在清洗后校验 `CleanStats.total()>0`，为 0 记「清洗结果为空」并落 `PARTIAL`，不得完整 `SUCCESS`；图片补入库若该车型无清洗结果，只能 `PARTIAL`，不得单独刷新 `last_sync_at`。
-- **版本对齐**：按 `values_json` 下标对齐 `car_version.sort_order`，**只清洗 `i < versions.size()`**；超出部分丢弃并告警，不再生成 `version_id=NULL` 的幽灵清洗行（这些行详情/切块读不到，却会污染 `clean-stats` 的 FALLBACK 比例）；数量不足时部分版本无清洗并记录日志。
+- **版本对齐（11-28 修复）**：以 goodsParams 的「车型」行作为**列顺序权威**，按版本名（去空白/统一括号/去末尾括注）建立「版本 → 值列下标」映射；`car_version.sort_order` 也按该列头重排。旧实现按 `values_json` 下标对齐 `car_version.sort_order`，在 attrs 与 params 版本顺序不一致的车型（全库 17 台）会整列串版（秦PLUS 59 的「220KM卓越型=140km」即此因）。「车型」行缺失时退回下标并告警；清洗后对「版本名续航 vs CLTC」做一致性检查（不一致 WARN，事实层同时给出 `nameValueMismatch` 与 caveat）。
 - **运维**：知识中心「运维 → 补全清洗参数」触发批量补清洗；详情页在 raw 回退时提供「重新清洗」。补清洗后参数块/向量仍是旧的，需按需执行「重建全部向量」（10-24 起为异步 `VECTOR_REBUILD` 任务，见 §4.4）。
 
 ### 4.4 运维任务化与 backfill 定向（10-24-car-ops-async-p0）

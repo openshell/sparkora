@@ -1396,7 +1396,7 @@ public class CarModelService {
     public CorePersistResult persistCore(String goodsId, GoodsInfoDto.Item item,
                                          GoodsParamsDto.ParamsData params, List<GoodsAttrListDto.Version> attrs) {
         CarModelEntity model = persistModel(goodsId, item);
-        boolean versionsOk = persistVersions(model.getId(), attrs);
+        boolean versionsOk = persistVersions(model.getId(), attrs, params);
         boolean paramsOk = persistParams(model.getId(), params);
         return new CorePersistResult(model, versionsOk, paramsOk);
     }
@@ -1405,7 +1405,7 @@ public class CarModelService {
     @Transactional
     public ParamsPersistResult persistParamsCore(Long modelId, GoodsParamsDto.ParamsData params,
                                                  List<GoodsAttrListDto.Version> attrs) {
-        boolean versionsOk = persistVersions(modelId, attrs);
+        boolean versionsOk = persistVersions(modelId, attrs, params);
         boolean paramsOk = persistParams(modelId, params);
         return new ParamsPersistResult(versionsOk, paramsOk);
     }
@@ -1459,7 +1459,15 @@ public class CarModelService {
      * @return false = 新数据为空/无有效版本,已保留旧数据(不 delete)
      */
     @Transactional
-    protected boolean persistVersions(Long modelId, List<GoodsAttrListDto.Version> attrs) {
+    /**
+     * 入库版本（按「车型」列头排序，保证与参数 values_json 列顺序一致）。
+     *
+     * <p>11-28 修复：attrs（goodsAttrList）与 params（goodsParams）的版本顺序可能不同，
+     * 旧实现直接按 attrs 顺序写 sort_order，清洗再按下标对齐 → 整列串版。现在统一以 params
+     * 的「车型」行作为列顺序权威（缺失时退回 attrs 原序）。
+     */
+    protected boolean persistVersions(Long modelId, List<GoodsAttrListDto.Version> attrs,
+                                      GoodsParamsDto.ParamsData params) {
         if (attrs == null || attrs.isEmpty()) return false;   // 空数据不得先删旧版本
         List<GoodsAttrListDto.Version> valid = attrs.stream()
                 .filter(v -> v != null && notBlank(v.getName())).toList();
@@ -1467,7 +1475,7 @@ public class CarModelService {
         versionMapper.delete(new QueryWrapper<CarVersionEntity>().eq("model_id", modelId));
         java.util.Set<String> seen = new java.util.HashSet<>();
         int i = 0;
-        for (GoodsAttrListDto.Version v : valid) {
+        for (GoodsAttrListDto.Version v : orderByModelColumns(valid, modelColumnNames(params))) {
             if (!seen.add(v.getName().trim())) continue;   // 重复版本行跳过(数据源冗余)
             CarVersionEntity e = new CarVersionEntity();
             e.setModelId(modelId);
@@ -1480,6 +1488,34 @@ public class CarModelService {
             versionMapper.insert(e);
         }
         return true;
+    }
+
+    /** 「车型」行（goodsParams 列头）→ 版本名顺序；缺失返回空。 */
+    static List<String> modelColumnNames(GoodsParamsDto.ParamsData params) {
+        if (params == null || params.getConfigs() == null) return List.of();
+        for (GoodsParamsDto.Config c : params.getConfigs()) {
+            if (c == null || c.getValue() == null) continue;
+            for (GoodsParamsDto.ParamRow row : c.getValue()) {
+                if (row == null || row.getName() == null) continue;
+                if (!"车型".equals(row.getName().trim())) continue;
+                if (row.getValue() != null && !row.getValue().isEmpty()) return row.getValue();
+            }
+        }
+        return List.of();
+    }
+
+    /** 按「车型」列头顺序稳定排序；列头缺失/无匹配时保持原序。 */
+    static List<GoodsAttrListDto.Version> orderByModelColumns(List<GoodsAttrListDto.Version> versions,
+                                                              List<String> columns) {
+        if (versions == null || versions.size() < 2 || columns == null || columns.isEmpty()) return versions;
+        java.util.Map<String, Integer> rank = new java.util.HashMap<>();
+        for (int i = 0; i < columns.size(); i++) {
+            rank.putIfAbsent(VersionAlign.normalize(columns.get(i)), i);
+        }
+        List<GoodsAttrListDto.Version> out = new java.util.ArrayList<>(versions);
+        out.sort(java.util.Comparator.comparingInt(
+                v -> rank.getOrDefault(VersionAlign.normalize(v.getName()), Integer.MAX_VALUE)));
+        return out;
     }
 
     /**

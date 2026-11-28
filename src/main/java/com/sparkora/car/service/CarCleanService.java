@@ -15,7 +15,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 参数清洗管线服务。规则引擎优先 + AI 兜底,写入 sparkora_car_param_clean。
@@ -83,29 +89,44 @@ public class CarCleanService {
         cleanMapper.delete(new QueryWrapper<CarParamCleanEntity>().eq("model_id", modelId));
 
         CleanStats stats = new CleanStats();
+        List<String> columnNames = modelColumnNames(params);
         for (CarParamEntity p : params) {
-            // 解析全版本值(下标对齐版本)
             List<String> values = parseValues(p.getValuesJson());
             if (values.isEmpty() && p.getParamValue() != null) {
                 values = List.of(p.getParamValue());
             }
             if (!values.isEmpty() && values.size() != versions.size()) {
-                // 官网各参数可能只返回部分版本值;保留下标语义,但显式记录,便于发现错位。
+                // 官网各参数可能只返回部分版本值;显式记录,便于发现缺列。
                 log.warn("参数版本值数量不一致 model={} param={} values={} versions={}",
                         modelId, p.getParamName(), values.size(), versions.size());
             }
-            // 只清洗能对齐到版本的值的下标。越界值不能生成 version_id=NULL 的“幽灵清洗行”:
-            // 这些行详情页/切块都读不到,却会污染 clean-stats 的 FALLBACK 比例。
-            int limit = Math.min(values.size(), versions.size());
-            for (int i = 0; i < limit; i++) {
-                Long versionId = i < versions.size() ? versions.get(i).getId() : null;
-                String raw = values.get(i);
+            if (values.isEmpty()) continue;
+
+            Map<Long, Integer> columnByVersion = columnIndexByVersion(versions, columnNames, values.size());
+            if (columnByVersion.isEmpty()) {
+                // 没有「车型」列头（或列头全空）：退回旧下标对齐，并告警便于发现数据源缺列。
+                log.warn("缺少「车型」列头,按下标对齐(可能串版) model={} param={}", modelId, p.getParamName());
+                int limit = Math.min(values.size(), versions.size());
+                for (int i = 0; i < limit; i++) {
+                    String raw = values.get(i);
+                    ParamCleanResult r = cleanOne(p.getParamName(), raw, allowAi);
+                    if (r == null) continue;
+                    stats.count(r.getCleanMethod());
+                    insertClean(p, versions.get(i).getId(), raw, r);
+                }
+                continue;
+            }
+            for (CarVersionEntity v : versions) {
+                Integer idx = columnByVersion.get(v.getId());
+                if (idx == null || idx >= values.size()) continue;
+                String raw = values.get(idx);
                 ParamCleanResult r = cleanOne(p.getParamName(), raw, allowAi);
                 if (r == null) continue;
                 stats.count(r.getCleanMethod());
-                insertClean(p, versionId, raw, r);
+                insertClean(p, v.getId(), raw, r);
             }
         }
+        warnOnVersionValueMismatch(modelId, versions);
         stats.logSummary(log, modelId);
         if (!allowAi) log.info("参数清洗批量修复模式(不调用 AI) model={} total={} fallback={}",
                 modelId, stats.total(), stats.getFallback());
@@ -149,6 +170,61 @@ public class CarCleanService {
         e.setCreatedAt(LocalDateTime.now());
         e.setUpdatedAt(LocalDateTime.now());
         cleanMapper.insert(e);
+    }
+
+    /** 「车型」行 = 参数列头，给出 values_json 每列对应的版本名；缺失返回空。 */
+    private List<String> modelColumnNames(List<CarParamEntity> params) {
+        for (CarParamEntity p : params) {
+            if (p.getParamName() == null || !"车型".equals(p.getParamName().trim())) continue;
+            List<String> v = parseValues(p.getValuesJson());
+            if (!v.isEmpty()) return v;
+        }
+        return List.of();
+    }
+
+    /**
+     * 版本 → 值列下标：按「车型」列头名对齐（归一后比较），未匹配版本按剩余列兜底。
+     * 旧实现 {@code versions.get(i)} 硬对齐 values_json 下标，而 attrs 与 params 的版本顺序可能不同 → 整列串版。
+     */
+    Map<Long, Integer> columnIndexByVersion(List<CarVersionEntity> versions, List<String> columnNames, int valueColumns) {
+        if (columnNames == null || columnNames.isEmpty() || valueColumns <= 0) return Map.of();
+        Map<String, CarVersionEntity> byName = new LinkedHashMap<>();
+        for (CarVersionEntity v : versions) {
+            byName.putIfAbsent(VersionAlign.normalize(v.getVersionName()), v);
+        }
+        Map<Long, Integer> out = new LinkedHashMap<>();
+        Set<Long> used = new HashSet<>();
+        for (int i = 0; i < Math.min(columnNames.size(), valueColumns); i++) {
+            CarVersionEntity v = byName.get(VersionAlign.normalize(columnNames.get(i)));
+            if (v != null && used.add(v.getId())) out.put(v.getId(), i);
+        }
+        // 兜底：未匹配版本按 sort_order 顺序占用剩余列（保证不丢数据）
+        List<Integer> free = new ArrayList<>();
+        for (int i = 0; i < valueColumns; i++) {
+            if (!out.containsValue(i)) free.add(i);
+        }
+        int k = 0;
+        for (CarVersionEntity v : versions) {
+            if (used.contains(v.getId())) continue;
+            if (k >= free.size()) break;
+            out.put(v.getId(), free.get(k++));
+        }
+        return out;
+    }
+
+    /** 清洗后校验「版本名续航 vs CLTC」；错位只告警不修正（列头对齐负责修正）。 */
+    private void warnOnVersionValueMismatch(Long modelId, List<CarVersionEntity> versions) {
+        List<CarParamCleanEntity> rows = cleanMapper.selectList(new QueryWrapper<CarParamCleanEntity>()
+                .eq("model_id", modelId).like("param_key", "CLTC").like("param_key", "续驶"));
+        Map<Long, String> cltc = new HashMap<>();
+        for (CarParamCleanEntity r : rows) {
+            if (r.getVersionId() != null) cltc.putIfAbsent(r.getVersionId(), r.getParamValue());
+        }
+        for (CarVersionEntity v : versions) {
+            if (VersionAlign.rangeMismatch(v.getVersionName(), cltc.get(v.getId()))) {
+                log.warn("版本-参数疑似错位 model={} version={} CLTC={}", modelId, v.getVersionName(), cltc.get(v.getId()));
+            }
+        }
     }
 
     private List<String> parseValues(String valuesJson) {
