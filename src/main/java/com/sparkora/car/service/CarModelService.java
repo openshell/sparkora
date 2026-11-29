@@ -40,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -592,6 +593,8 @@ public class CarModelService {
             ImagePersistResult images = persistImages(model, item);
             // 3) 清洗参数(规则引擎 + AI 兜底)
             CleanStats stats = cleanService.cleanForModel(model.getId());
+            // 3.5) 同步终态数据闸门(11-29):错位/缺列/零清洗不得记 SUCCESS，只记 PARTIAL + 原因
+            java.util.List<String> dataProblems = validateCleaned(model.getId());
             // 4) 切分向量化(先构建新块/向量,成功后原子替换;失败保留旧块)
             EmbedStats embed = docService.rebuildForModel(model.getId());
             // 5) 指纹收敛:图片失败保留旧 image_fingerprint;向量未全部成功、或版本/参数因空数据
@@ -614,6 +617,7 @@ public class CarModelService {
             if (stats == null || stats.total() == 0) notes.add("清洗结果为空");
             if (images.failed() > 0) notes.add("图片失败" + images.failed() + "张");
             if (embed != null && embed.failed() > 0) notes.add("向量失败" + embed.failed() + "/" + embed.total() + "块");
+            notes.addAll(dataProblems);
             if (notes.isEmpty()) {
                 markSyncSuccess(model.getId(), null);
                 model.setSyncStatus("SUCCESS");
@@ -642,6 +646,48 @@ public class CarModelService {
             log.warn("车型同步写入失败 goodsId={}: {}", goodsId, e.getMessage(), e);
             throw e;
         }
+    }
+
+    /**
+     * 同步终态数据闸门（11-29）：只读校验「版本名续航 vs CLTC」「版本 vs 参数列头」「版本是否有清洗行」。
+     * 命中即由调用方记 PARTIAL + 原因；本方法**不修改任何数据**，也不阻断后续增量。
+     */
+    public List<String> validateCleaned(Long modelId) {
+        List<CarVersionEntity> versions = versionMapper.selectList(new QueryWrapper<CarVersionEntity>()
+                .eq("model_id", modelId).orderByAsc("sort_order"));
+        if (versions.isEmpty()) return List.of();
+        Map<Long, Long> counts = new HashMap<>();
+        for (Map<String, Object> row : cleanMapper.countByVersion(modelId)) {
+            Object vid = row.get("versionId");
+            Object cnt = row.get("cnt");
+            if (vid instanceof Number v && cnt instanceof Number c) counts.put(v.longValue(), c.longValue());
+        }
+        Map<Long, String> cltc = new HashMap<>();
+        List<CarParamCleanEntity> rows = cleanMapper.selectList(new QueryWrapper<CarParamCleanEntity>()
+                .eq("model_id", modelId).like("param_key", "CLTC"));
+        for (CarParamCleanEntity r : rows) {
+            if (r.getVersionId() != null && r.getParamValue() != null) {
+                cltc.putIfAbsent(r.getVersionId(), r.getParamValue());
+            }
+        }
+        return SyncDataChecks.problems(versions, modelColumns(modelId), counts, cltc);
+    }
+
+    /** goodsParams「车型」行的列名（入库在 car_param.values_json）；缺失返回空。 */
+    private List<String> modelColumns(Long modelId) {
+        List<CarParamEntity> params = paramMapper.selectList(new QueryWrapper<CarParamEntity>()
+                .eq("model_id", modelId).eq("param_name", "车型"));
+        for (CarParamEntity p : params) {
+            if (p.getValuesJson() == null || p.getValuesJson().isBlank()) continue;
+            try {
+                List<String> v = json.readValue(p.getValuesJson(), json.getTypeFactory()
+                        .constructCollectionType(List.class, String.class));
+                if (!v.isEmpty()) return v;
+            } catch (Exception e) {
+                log.debug("车型列头解析失败 model={}: {}", modelId, e.getMessage());
+            }
+        }
+        return List.of();
     }
 
     /** 三接口预检:任一不完整即抛出(由调用方标记 source_state;本方法零写入)。 */

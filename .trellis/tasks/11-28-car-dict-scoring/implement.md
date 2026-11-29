@@ -71,3 +71,14 @@ P0 事实层上线后，性价比评分只认字典里 100 个策展键，其余
 - **理由（汉DM-i 24 实证）**：价格 16.88 / 16.98 / 17.58 / 17.98 / 18.58 / 18.98 / 19.58 / 19.98 / 22.58 万，125km 与 245km 交替。16.88→16.98 万只差 1000 元，边际 2.58 分/万元；旧规则一路认「合格」，最后停在 **19.98 万激光雷达旗舰（0.740，全系第 4）**，而最高分是 **17.98 万尊贵型（0.825）**——它正是 +1 万把天神之眼 C 从选装变标配、加座椅通风加热/云辇-C 的甜点档。
 - **改动**：`TrimScorer.score` 推荐取 argmax（并列价低）；`recommendationText` 改为「推荐 X：综合分 0.83（全系最高）；较上一档边际 +0.75 分/万元」；删除 `ABS_MIN_RATIO`，`MARGINAL_MIN` 降级为文案阈值；新增锯齿阶梯单测 `zigzagLadderRecommendsHighestScoreNotPriciestQualified`。
 - **影响（18 台抽样）**：3 台改推更便宜且分数更高的版本——24 → 17.98 万尊贵、45 → 18.38 万旗舰、58 → 8.98 万活力型；59（140KM领先型）、61（850KM后驱激光尊荣型）不变。
+
+## 7. 同步终态数据闸门（2026-11-30 批准，独立能力）
+
+- **问题**：同步的「成功」只看完整性（空/缺/失败），不看数据本身对不对。秦PLUS 串版当时 `sync_status=SUCCESS` 存了两周，系统没有任何提示。
+- **实现**：`SyncDataChecks`（纯函数）+ `CarModelService.validateCleaned()`，在 `syncOne` 清洗后执行三项只读校验，命中即追加 note → `PARTIAL`（不前进 `last_sync_at`、不删数据、不阻断增量）：
+  1. 版本名续航 vs CLTC（`VersionAlign.rangeMismatch`，复合值任一数字匹配即一致）；
+  2. 参数缺列：版本名不在 goodsParams「车型」行里；
+  3. 配置款没有任何清洗行。
+  只校验 `ACTIVE` 的 `TRIM`；「车型」行缺失时跳过缺列检查。新增 mapper `CarParamCleanMapper.countByVersion`。
+- **实测（jobId=18）**：59 全量同步 → `SUCCESS`、无 note、`last_sync_at` 前进，coverage 三个版本 `nameValueMismatch=false`；11 海狮06EV → `PARTIAL`、note=「图片失败1张;4 个版本无参数（605领航版（天神之眼B）、710远航版（天神之眼B）等 4 个）」、`last_sync_at` 保持 2026-10-21 未前进。
+- **边界**：`CLEAN_ONE`/`CLEAN_BACKFILL` 属运维域，不写车型状态，闸门不介入；闸门只让问题可见，不自动修复（修复靠重清洗/回源）。

@@ -2,6 +2,7 @@ package com.sparkora.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.sparkora.domain.entity.CarParamCleanEntity;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
@@ -19,4 +20,11 @@ public interface CarParamCleanMapper extends BaseMapper<CarParamCleanEntity> {
             + "where deleted = 0 and param_key is not null "
             + "group by param_key")
     List<Map<String, Object>> keyStats();
+
+    /** 单车型各版本的清洗行数（同步终态闸门：按 version 统计「有没有参数」）。 */
+    @Select("select version_id as \"versionId\", count(*) as \"cnt\" "
+            + "from sparkora_car_param_clean "
+            + "where model_id = #{modelId} and deleted = 0 and version_id is not null "
+            + "group by version_id")
+    List<Map<String, Object>> countByVersion(@Param("modelId") Long modelId);
 }
