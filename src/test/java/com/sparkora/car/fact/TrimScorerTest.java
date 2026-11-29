@@ -49,16 +49,51 @@ class TrimScorerTest {
     }
 
     @Test
-    void tangEvRecommendsMiddleTrim() {
+    void recommendsHighestScoringTrim() {
         TrimScorer.Result r = TrimScorer.score(tangEv(), VehicleProfile.FAMILY_SUV_MPV);
         assertEquals(3, r.ranks().size());
-        assertEquals(465L, r.recommendedTrimId());
-        assertTrue(r.recommendation().contains("850KM后驱激光尊荣型"));
+        // 11-29 决策：推荐 = 综合分最高（不再按「最后一档合格」沿价格上推）
+        assertEquals(r.ranks().get(0).versionId(), r.recommendedTrimId());
+        assertTrue(r.recommendation().contains(r.ranks().get(0).versionName()));
+        assertTrue(r.recommendation().contains("全系最高"));
 
-        // 旗舰绝对分应不低于尊荣，但边际收益不足 → 不推荐
+        // 边际收益仍照常计算：唐EV 旗舰相对尊荣的边际低于阈值
         FactModels.TrimRank flagship = r.ranks().stream()
                 .filter(x -> x.versionId().equals(466L)).findFirst().orElseThrow();
         assertTrue(flagship.marginalPer10k() < TrimScorer.MARGINAL_MIN);
+    }
+
+    /**
+     * 锯齿阶梯（两种电池交替定价）：更贵的版本边际为正（因为它的「上一价格档」是另一条更差的产品线），
+     * 但分数不是最高 → 推荐必须落在最高分版本，而不是「最后一个合格的贵版本」。
+     * 真实对照：汉DM-i 19.98 万雷达旗舰（分数第 4）vs 17.98 万尊贵（分数第 1）。
+     */
+    @Test
+    void zigzagLadderRecommendsHighestScoreNotPriciestQualified() {
+        List<TrimScorer.TrimInput> trims = List.of(
+                new TrimScorer.TrimInput(1L, "245KM尊贵型", new BigDecimal("179800"),
+                        metrics(245, 30, 7.5, 0.8, 0, 0, 0.6, 1)),
+                new TrimScorer.TrimInput(2L, "125KM尊荣型", new BigDecimal("195800"),
+                        metrics(125, 18, 9.0, 0.8, 0, 0, 0.6, 1)),
+                new TrimScorer.TrimInput(3L, "245KM激光雷达旗舰型", new BigDecimal("199800"),
+                        metrics(245, 30, 7.5, 0.8, 1, 1, 0.6, 1)));
+
+        TrimScorer.Result r = TrimScorer.score(trims, VehicleProfile.FAMILY_SUV_MPV);
+
+        assertEquals(1L, r.recommendedTrimId(), "推荐最高分版本，而不是更贵但分数更低的旗舰");
+        assertTrue(r.recommendation().contains("245KM尊贵型"));
+        FactModels.TrimRank flagship = r.ranks().stream()
+                .filter(x -> x.versionId().equals(3L)).findFirst().orElseThrow();
+        assertTrue(flagship.marginalPer10k() > TrimScorer.MARGINAL_MIN, "夹具本身要能复现旧规则误推");
+        assertTrue(flagship.score() < r.ranks().get(0).score());
+    }
+
+    @Test
+    void scoreTextUsesSamePrecisionAsRank() {
+        // 卡片文案与排行同精度，避免「0.82 vs 0.825」被当成两个分数
+        assertEquals("0.825", TrimScorer.fmtScore(0.825));
+        assertEquals("0.66", TrimScorer.fmtScore(0.66));
+        assertEquals("0.70", TrimScorer.fmtScore(0.7));
     }
 
     @Test

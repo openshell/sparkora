@@ -17,16 +17,17 @@ import java.util.Set;
  *   <li>数值键在车系内 min-max 归一（价格反向）；枚举键由调用方预先归一（0~1）；</li>
  *   <li>维度得分 = 维度内键的权重加权平均（缺失键记中性 0.5）；</li>
  *   <li>车系内方差为 0 的维度剔除并重新归一化权重（不改变排序）；</li>
- *   <li>推荐看边际收益：按价格升序，取「边际 ≥ 0.05 分/万元 且绝对分 ≥ 最高分 85%」的最后一档，
- *       否则取绝对分最高。</li>
+ *   <li>推荐 = <b>综合分最高</b>的版本（并列取价低）；边际收益仍计算并展示，
+ *       用来回答「再往上加一档值不值」，但<b>不参与档位选择</b>——11-29 决策：
+ *       相邻价格档的边际在「两种电池交替定价」的锯齿阶梯上会失真（汉DM-i
+ *       16.88→16.98 万只差 1000 元，边际高达 2.58 分/万元），按「最后一档合格」
+ *       会一路推到更贵的版本（19.98 万，分数仅第 4）。</li>
  * </ol>
  */
 public final class TrimScorer {
 
-    /** 阈值：边际收益（价值分/万元）低于该值视为「不值再加钱」。 */
+    /** 阈值：边际收益（价值分/万元）低于该值视为「不值再加钱」；仅用于文案，不参与档位选择。 */
     public static final double MARGINAL_MIN = 0.05;
-    /** 推荐档位的绝对分下限（相对最高分）。 */
-    public static final double ABS_MIN_RATIO = 0.85;
 
     private TrimScorer() {
     }
@@ -133,18 +134,15 @@ public final class TrimScorer {
             }
         }
 
-        // 6) 推荐
-        int maxIdx = 0;
-        for (int i = 1; i < n; i++) if (total[i] > total[maxIdx]) maxIdx = i;
-        int rec = maxIdx;
-        if (priceKnown) {
-            for (int k = 1; k < n; k++) {
-                int cur = byPrice[k];
-                if (!Double.isNaN(marginal[cur])
-                        && marginal[cur] >= MARGINAL_MIN
-                        && total[cur] >= ABS_MIN_RATIO * total[maxIdx]) {
-                    rec = cur;
-                }
+        // 6) 推荐：综合分最高（并列取价低）。边际收益不再参与档位选择——锯齿阶梯上
+        //    「相邻价格档边际」会被小价差放大（1000 元 → 2.58 分/万元），按「最后一档合格」
+        //    会推荐出分数第 4 的顶配（汉DM-i 19.98 万）。边际只作为「加钱是否划算」的解释。
+        int rec = 0;
+        for (int i = 1; i < n; i++) {
+            if (total[i] > total[rec]) {
+                rec = i;
+            } else if (total[i] == total[rec]) {
+                rec = comparePrice(inputs.get(i).price(), inputs.get(rec).price()) < 0 ? i : rec;
             }
         }
 
@@ -156,17 +154,28 @@ public final class TrimScorer {
                     inputs.get(i).versionId(), inputs.get(i).versionName(), round(total[i]), pos + 1,
                     Double.isNaN(marginal[i]) ? 0 : round(marginal[i]), breakdown.get(i), miss));
         }
-        return new Result(ranks, inputs.get(rec).versionId(), recommendationText(inputs.get(rec), total[rec], total[maxIdx], marginal[rec]));
+        return new Result(ranks, inputs.get(rec).versionId(),
+                recommendationText(inputs.get(rec), total[rec], marginal[rec]));
     }
 
-    private static String recommendationText(TrimInput rec, double score, double max, double marginal) {
+    private static String recommendationText(TrimInput rec, double score, double marginal) {
         StringBuilder sb = new StringBuilder();
         sb.append("推荐 ").append(rec.versionName())
-          .append("：综合分 ").append(fmt(score)).append("（最高 ").append(fmt(max)).append("）");
+          .append("：综合分 ").append(fmtScore(score)).append("（全系最高）");
         if (!Double.isNaN(marginal) && Math.abs(marginal) >= 0.005) {
             sb.append("；较上一档边际 ").append(marginal > 0 ? "+" : "").append(fmt(marginal)).append(" 分/万元");
         }
         return sb.toString();
+    }
+
+    /**
+     * 分数文案与排行同精度（最多 3 位、至少 2 位）：避免卡片写 0.82、排行写 0.825，
+     * 让下游（问答模型）以为「两个分数不一致」而额外解释。
+     */
+    static String fmtScore(double v) {
+        String s = String.format(java.util.Locale.ROOT, "%.3f", round(v));
+        if (s.endsWith("0")) s = s.substring(0, s.length() - 1);
+        return s;
     }
 
     private static double[] priceScores(List<TrimInput> inputs) {
