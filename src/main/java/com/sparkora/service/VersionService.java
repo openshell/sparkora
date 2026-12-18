@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.sparkora.ai.AiClient;
 import com.sparkora.ai.AiException;
+import com.sparkora.ai.NumericClaimCheck;
+import com.sparkora.car.fact.CarFactService;
 import com.sparkora.car.service.CarRagService;
 import com.sparkora.domain.entity.ArticleBriefEntity;
 import com.sparkora.domain.entity.ArticleProjectEntity;
@@ -55,6 +57,10 @@ public class VersionService {
     private final ImitationService imitationService;
     /** 项目状态机唯一写权持有者(抢占/推进/回退/错误列,09-27-state-machine-service)。 */
     private final ProjectStatusService statusService;
+
+    /** 结构化事实卡（11-30 P1）：字段注入可选，单测直接 new 时为 null（跳过注入与数值回查）。 */
+    @Autowired(required = false)
+    private CarFactService factService;
 
     private static final String LABELS = "ABCDEFGHIJ";
 
@@ -192,6 +198,7 @@ public class VersionService {
                 "headings", sec.headings(), "paras", sec.parasPerSection()));
         String sys;
         String user;
+        String facts = "";
         if (imitation) {
             // 文章仿写(09-09-article-imitation):风格指令 + 仿写铁律外置模板 prompts/version/imitation-system.st
             // (C1:固定指令文字块外置,动态风格/排版作为变量传入)
@@ -207,7 +214,8 @@ public class VersionService {
                     + styleEnforce
                     + com.sparkora.ai.PromptTemplateLoader.render("version/topic-system.st",
                             Map.of("layoutRules", layoutRules, "readerRules", ReaderViewRules.READER_RULES));
-            user = buildUserPrompt(p, brief, rag);
+            facts = factsBlock(p);
+            user = buildUserPrompt(p, brief, rag, facts);
         }
         AiClient.ChatResult cr = aiClient.chatJson(sys, user, 4096);
         // AI 输出 JSON 容错:剥围栏+转义字符串内裸控制字符(模型偶发违反 json_object 约束,见 AiClient.sanitizeAiJson)
@@ -231,6 +239,33 @@ public class VersionService {
             }
         }
 
+        // 11-30 P1 数值断言回查：正文数值须能在「事实卡 + RAG 上下文 + 输入要点」里找到出处，
+        // 未收录数值以 fact_risks(high) 随版本落库（与深度写作 C7 回查同口径，发布前人工核实）
+        String factRisks = null;
+        if (!imitation && !facts.isBlank()) {
+            StringBuilder allowed = new StringBuilder(facts);
+            if (rag.context() != null) allowed.append('\n').append(rag.context());
+            allowed.append('\n').append(nv(p.getTopic())).append('\n').append(nv(p.getContentDescription()));
+            allowed.append('\n').append(nv(brief.getOutline())).append('\n').append(nv(brief.getCoreViewpoints()));
+            allowed.append('\n').append(nv(brief.getTitleCandidates()));
+            List<String> unknown = NumericClaimCheck.unknown(contentMd, allowed.toString());
+            if (!unknown.isEmpty()) {
+                List<Map<String, Object>> risks = new ArrayList<>();
+                for (String u : unknown) {
+                    Map<String, Object> r = new java.util.LinkedHashMap<>();
+                    r.put("claim", "正文数值「" + u + "」未在事实卡/知识库中找到出处");
+                    r.put("riskLevel", "high");
+                    r.put("suggestion", "该数值无结构化事实出处，发布前必须人工核实或删除");
+                    risks.add(r);
+                }
+                try {
+                    factRisks = json.writeValueAsString(risks);
+                } catch (Exception ignored) {
+                }
+                log.warn("版本数值回查发现未收录数值 project={} label={} unknown={}", p.getId(), label, unknown);
+            }
+        }
+
         ArticleVersionEntity v = new ArticleVersionEntity();
         v.setProjectId(p.getId());
         v.setBriefId(brief.getId());
@@ -243,6 +278,7 @@ public class VersionService {
         v.setTokenUsage(cr.totalTokens());
         v.setRagStatus(rag.status().name());
         v.setRagCitations(BriefService.citationsJson(rag));
+        v.setFactRisks(factRisks);
         v.setWordCount(contentMd.length());
         // 仿写:生成后本地相似度自检,结果随版本落库(仅警示不阻断)
         if (imitation && p.getImitationText() != null && !p.getImitationText().isBlank()) {
@@ -281,7 +317,8 @@ public class VersionService {
         return s;
     }
 
-    private String buildUserPrompt(ArticleProjectEntity p, ArticleBriefEntity b, CarRagService.RagResult rag) {
+    private String buildUserPrompt(ArticleProjectEntity p, ArticleBriefEntity b, CarRagService.RagResult rag,
+                                   String facts) {
         // C1:固定文字外置模板 prompts/version/topic-user.st;动态数据作为变量传入
         String base = com.sparkora.ai.PromptTemplateLoader.render("version/topic-user.st", Map.of(
                 "topic", nv(p.getTopic()), "contentDescription", nv(p.getContentDescription()),
@@ -317,7 +354,40 @@ public class VersionService {
                     Map.of("maxScore", String.format("%.2f", rag.maxScore())));
         }
         // NO_KNOWLEDGE:无车型对象或无命中,与现状一致,不注入不提示
+        // 11-30 P1：结构化事实卡注入（官方参数/价格/性价比/推荐），数值引用以此为准（P2 停写参数向量后为唯一事实来源）
+        if (facts != null && !facts.isBlank()) {
+            base += "\n\n【结构化事实卡（官方参数与性价比结论，正文引用的版本/价格/配置/续航数值必须以这里为准，不得改写数值）】\n"
+                    + facts;
+        }
         return base;
+    }
+
+    /**
+     * 项目锚定车型的事实卡文本（11-30 P1）。无锚定车型 / 无数据 / 服务未装配时返回空串。
+     * 事实卡来自 {@link CarFactService#factCard(Long)}（确定性渲染，含版本一览/关键差异/评分/推荐）。
+     */
+    private String factsBlock(ArticleProjectEntity p) {
+        if (factService == null) return "";
+        List<Long> ids;
+        try {
+            ids = carService.listModelIds(p.getId());
+        } catch (Exception e) {
+            log.warn("读取项目关联车型失败 project={}: {}", p.getId(), e.getMessage());
+            return "";
+        }
+        if (ids == null || ids.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Long id : ids) {
+            try {
+                CarFactService.FactCardText card = factService.factCard(id);
+                if (card == null || !card.ok()) continue;
+                sb.append(card.text()).append("\n\n");
+                if (sb.length() >= 16_000) break;   // 安全上限：避免锚定多台车时 prompt 爆掉
+            } catch (Exception e) {
+                log.warn("事实卡注入失败 model={}: {}", id, e.getMessage());
+            }
+        }
+        return sb.toString().trim();
     }
 
     /** 列出项目全部版本（按创建序）。 */

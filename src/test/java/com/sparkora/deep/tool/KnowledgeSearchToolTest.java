@@ -1,5 +1,6 @@
 package com.sparkora.deep.tool;
 
+import com.sparkora.car.fact.CarFactService;
 import com.sparkora.car.service.CarRagService;
 import org.junit.jupiter.api.Test;
 
@@ -7,6 +8,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -95,5 +97,26 @@ class KnowledgeSearchToolTest {
     void 非NEWS域_保持KB() {
         assertEquals("KB", searchWith(cite("CAR", "user-source")).get(0).type());
         assertEquals("KB", searchWith(cite("KB", "user-source")).get(0).type());
+    }
+
+    /** 11-30 P1：锚定车型注入结构化事实卡（RAG 无命中/低置信时也照常返回）。 */
+    @Test
+    void anchoredModelInjectsFactCardEvenWhenRagEmpty() throws Exception {
+        CarRagService rag = mock(CarRagService.class);
+        when(rag.retrieveForGeneration(anyString(), anyInt(), any())).thenReturn(CarRagService.RagResult.EMPTY);
+        KnowledgeSearchTool tool = new KnowledgeSearchTool(rag);
+        CarFactService fact = mock(CarFactService.class);
+        when(fact.factCard(59L)).thenReturn(new CarFactService.FactCardText(
+                "第三代秦PLUS DM-i", "车型：第三代秦PLUS DM-i\n【推荐】140KM领先型"));
+        var f = KnowledgeSearchTool.class.getDeclaredField("factService");
+        f.setAccessible(true);
+        f.set(tool, fact);
+
+        List<SearchTool.SearchHit> hits = tool.search("q", 8, List.of(59L));
+
+        assertEquals(1, hits.size());
+        assertEquals("KB", hits.get(0).type());
+        assertEquals("第三代秦PLUS DM-i·FACT_CARD", hits.get(0).title());
+        assertTrue(hits.get(0).snippet().contains("【推荐】140KM领先型"));
     }
 }

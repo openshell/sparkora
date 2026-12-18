@@ -37,7 +37,7 @@
 
 ## 2. 切块与向量化
 
-- `com.sparkora.car.service.CarChunkService`：按车型参数/版本/分组切块（`PARAM_GROUP` / `MODEL_INFO` / `RIGHTS` / `FEATURE` 等 `chunkType`），首行固定 `车型：<全名>`（消除 EV/DM-i 同系跨版本检索混淆，S6b）；块行文本 `参数名：清洗值`。
+- `com.sparkora.car.service.CarChunkService`：**11-30 P2 起只切叙述性块 `RIGHTS`（购车权益，首行 `车型：<全名>`）**；`PARAM_GROUP`/`MODEL_INFO` 已停写并清理存量（迁移 `V36`）——配置/价格/性价比由事实层 `CarFactService` 提供，切块「只取第一个版本」的历史限制随之消失。
 - `rebuildForModel`：embedding 并发（固定线程池 ≤4）+ 单块失败重试 1 次；**09-27 起委托 `com.sparkora.ai.EmbeddingBatchRunner`**（embed 在事务外）。**10-21 起两阶段**：先把全部向量算入内存，任一块失败即返回 `EmbedStats(failed>0)` 且**不替换**旧块；全部成功才经自注入 `@Lazy self` 调 `replaceChunks`（`REQUIRES_NEW`）在同一事务内删旧块+向量并插新块，失败回滚保留旧数据。
 - 表：`sparkora_car_model`（主表）、`sparkora_car_chunk`（文档块）、`sparkora_car_param_clean`（清洗结果）。向量行存单表 `vector_store`（`metadata.domain=CAR`、`metadata.modelId`、`metadata.chunkType`、`metadata.embeddingModel`，写入盖当前模型、检索按当前模型过滤）；**旧表 `sparkora_car_doc_embedding` 已由 10-03 E6 `V9` 删除**。
 - 切块质量与清洗三态（`RULE`/`AI`/`FALLBACK`）、清洗统计、覆盖度声明见 [retrieval.md §5/§6](../retrieval.md)。
@@ -100,7 +100,7 @@
 - **状态分类**：业务 code/data 结构异常标 `INCOMPLETE`；429/5xx/超时等瞬态不可用标 `STALE`（保留旧数据，官网恢复后重同步收敛）；空条目 `EMPTY`。三者都只写状态列，不算成功。
 - **任务**：`createJob` 在事务提交后触发 `@Async`；`CLEAN_BACKFILL` 复用同一任务/锁/心跳/进度体系；全局锁 + 按 `goodsId` 锁（`sparkora_car_sync_lock`，锁 TTL 70min、按 JVM 时间判定过期）互斥；`heartbeat_at` 逐车型更新，`cancel_requested` 请求停止后续；外层 finally 保证终态；`skipped` 独立计数，增量跳过不再算 success。跳过只写 `last_checked_at`/`sync_note`（PRD R3），不触业务表。
 - **增量**：基础 `sync_fingerprint`（不含图片/参数）+ `image_fingerprint`（img+introduce）+ `params_fingerprint`（params+attrs）；只图片变化走图片域，只参数/版本变化走参数/清洗/块，避免不必要全量重清洗。
-- **向量**：`CarChunkService.rebuildForModel` 先构建新块并完成 embedding，全部成功后才在事务内替换旧块；失败保留旧块并返回 failed 计数，任务进入 PARTIAL/FAILED。
+- **向量（11-30 P2）**：`CarChunkService.rebuildForModel` 只切 `RIGHTS` 块并完成 embedding，全部成功后才在事务内替换旧块；失败保留旧块并返回 failed 计数，任务进入 PARTIAL/FAILED。参数/车型信息块已停写：迁移 `V36` 清理 `vector_store` 中 CAR 域 `PARAM_GROUP`/`MODEL_INFO` 行 + 逻辑删 `sparkora_car_chunk` 对应行；`CarRagService` 配额在无核心车型块时不再按 1/3 截断权益块（否则只剩 1/3 配额）。
 - **图片下载**：HTTPS + 比亚迪/CDN 域名白名单、私网拦截、10MB/50MP 上限、Content-Type/严格魔数、`ImageReader` 只读尺寸；失败写 note 不写图库。
 - **接口**：`POST /api/car/sync/backfill?mode=FULL` 全量重扫；`POST /api/car/sync/jobs/{id}/cancel` 请求取消；`goodsIds` 去重/上限 100/格式校验，错误 400，运行中任务 409。
 
@@ -114,7 +114,7 @@
 - **同步终态数据闸门（11-29-sync-data-gate）**：清洗后由 `CarModelService.validateCleaned()` + `SyncDataChecks`（纯函数）做三项只读校验，命中即追加 note 并落 `PARTIAL`（**不前进** `last_sync_at`，不删数据、不阻断增量）：① 版本名续航 vs CLTC 不一致（`VersionAlign.rangeMismatch`，复合值任一数字匹配即一致）；② 参数缺列——版本名不在 goodsParams「车型」行里（源缺列，如海狮06EV 的 4 个「天神之眼B」版本）；③ 配置款没有任何清洗行。只校验 `ACTIVE` 的 `TRIM`，选装包/停售版本不计入；「车型」行缺失时跳过缺列检查（避免误报）。意义：完整性校验只能发现「没拿到」，这个闸门负责发现「拿到了但串版/缺列/清洗为空」——秦PLUS 串版当时就是以 `SUCCESS` 存了两周。
 - **版本对齐（11-28 修复）**：以 goodsParams 的「车型」行作为**列顺序权威**，按版本名（去空白/统一括号/去末尾括注）建立「版本 → 值列下标」映射；**新同步**的 `car_version.sort_order` 也按该列头重排（存量行未重排，展示不依赖它，见下条）。旧实现按 `values_json` 下标对齐 `car_version.sort_order`，在 attrs 与 params 版本顺序不一致的车型（全库 17 台）会整列串版（秦PLUS 59 的「220KM卓越型=140km」即此因）。「车型」行缺失时退回下标并告警；清洗后对「版本名续航 vs CLTC」做一致性检查（不一致 WARN，事实层同时给出 `nameValueMismatch` 与 caveat）。
 - **版本展示顺序（11-28）**：`sort_order` 只表示数据源列顺序（清洗兜底用），**不用于展示**。详情页版本条与事实层（`listTrims`/对比/推荐候选）统一 `CarVersionOrder.BY_PRICE_ASC`：**价格升序 → 无价格排最后 → 同价按 `sort_order` → `id`**；详情页默认选中项 = 最低价版本。官网列顺序常与价格顺序不同（秦PLUS 59 列头为 卓越/领先/超越，价格为 领先 7.99 万 < 超越 9.09 万 < 卓越 10.09 万），旧实现直接按 `sort_order` 展示因此显得乱序。
-- **运维**：知识中心「运维 → 补全清洗参数」触发批量补清洗；详情页在 raw 回退时提供「重新清洗」。补清洗后参数块/向量仍是旧的，需按需执行「重建全部向量」（10-24 起为异步 `VECTOR_REBUILD` 任务，见 §4.4）。
+- **运维**：知识中心「运维 → 补全清洗参数」触发批量补清洗；详情页在 raw 回退时提供「重新清洗」。**11-30 P2 起参数事实由事实层即时读取，补清洗后无需重建向量**；只有权益块（`RIGHTS`）变化才需「重建全部向量」（10-24 起为异步 `VECTOR_REBUILD` 任务，见 §4.4）。
 
 ### 4.4 运维任务化与 backfill 定向（10-24-car-ops-async-p0）
 
@@ -225,4 +225,5 @@
 - **评分**：家用 SUV/MPV 默认档权重 22/20/8/15/25/10（价格/续航能耗/动力/空间/智驾安全/舒适座舱）；**推荐 = 综合分最高的版本（并列取价低）**——11-29 起不再用「边际首次跌破阈值前的最后一档」，因为锯齿阶梯（两种电池交替定价）上相邻价格档的边际会被小价差放大（汉DM-i 16.88→16.98 万差 1000 元 → 2.58 分/万元），会把推荐推到更贵的版本；边际收益仍逐档计算并展示，用于回答「再往上加一档值不值」。
 - **数据保护**：版本名续航与 CLTC 值不一致（如「220KM卓越型」=140km）→ 写侧同步终态闸门记 `PARTIAL` + 原因（§4.3），读侧 `coverage.nameValueMismatch=true` + 事实卡 caveat，且 RANK 不给推荐结论。
 - **字典治理验收（11-28，60 车型实测）**：参与评分键 **100 → 1,011**（tier1 102 / tier2 12 / tier3 897），`NONE` 长尾 **1,678 → 767**，显式排除 7 键。18 个抽样车系 top1 **10 个不变 / 8 个漂移**，逐条归因：`0-100km/h加速时间` 方向修正（59、52）、CLTC 续航开始真正参与 RANGE（12、24、54）、POWER 只剩数值键后的单键极端化（27、28、25）。漂移清单与判读见任务 `11-28-car-dict-scoring`。
-- **已知限制**：`applies_to`（EV/DM）目前只作分类标签，未在评分侧过滤——车系按动力型式分表建模（秦PLUS DM-i 与 EV 是两条 model 记录），混排车系极少，暂不引入车型命名启发式；参数切块仍只取第一个版本（`CarChunkService`，P2 停写参数向量块时一并清理）；历史数据错位已修复（见 §4.3），同步终态闸门（错位 → `PARTIAL`）仍属 P1。
+- **已知限制**：`applies_to`（EV/DM）目前只作分类标签，未在评分侧过滤——车系按动力型式分表建模（秦PLUS DM-i 与 EV 是两条 model 记录），混排车系极少，暂不引入车型命名启发式；历史数据错位已修复（见 §4.3）；同步终态闸门已上线（§4.3，错位/缺列/零清洗 → `PARTIAL`）；参数向量块已停写清理（§2，P2）。
+- **生成链路接入（11-30 P1）**：`CarFactService.factCard(modelId)` 产出 RANK 视角的事实卡（版本一览/关键差异/评分/推荐）；**版本生成**（`VersionService` 主题分支）把锚定车型的事实卡以【结构化事实卡】块注入 user prompt（上限 16k 字符，仿写分支不注入），**简报/深度写作检索**（`KnowledgeSearchTool.search`）对锚定车型追加 `KB` 命中「车型·FACT_CARD」（snippet 上限 8000 字符，RAG 无命中/低置信时也返回）；**数值断言回查**：`NumericClaimCheck.unknown(正文, 事实卡+RAG上下文+输入要点)` 标出无出处的数值，以 `fact_risks`(high) 随版本落库（与深度写作 C7 同口径，年份 1900–2099 豁免）。

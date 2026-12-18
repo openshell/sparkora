@@ -65,12 +65,10 @@ class CarChunkTransactionTest {
         }
     }
 
-    private CarChunkService newService(CarModelMapper modelMapper, CarParamGroupMapper groupMapper,
-                                     CarVersionMapper versionMapper, CarParamCleanMapper cleanMapper,
-                                     CarChunkMapper docMapper,
+    private CarChunkService newService(CarModelMapper modelMapper, CarChunkMapper docMapper,
                                      EmbeddingClient client) {
-        return new CarChunkService(modelMapper, groupMapper, cleanMapper, versionMapper,
-                docMapper, client, new EmbeddingBatchRunner(client), new ObjectMapper());
+        return new CarChunkService(modelMapper, docMapper, client,
+                new EmbeddingBatchRunner(client), new ObjectMapper());
     }
 
     @Test
@@ -81,8 +79,7 @@ class CarChunkTransactionTest {
         CarParamCleanMapper cleanMapper = mock(CarParamCleanMapper.class);
         CarChunkMapper docMapper = mock(CarChunkMapper.class);
         FakeEmbeddingClient client = new FakeEmbeddingClient();
-        CarChunkService service = newService(modelMapper, groupMapper, versionMapper, cleanMapper,
-                docMapper, client);
+        CarChunkService service = newService(modelMapper, docMapper, client);
         CarChunkService spySelf = spy(service);
         setSelf(service, spySelf);
 
@@ -109,8 +106,7 @@ class CarChunkTransactionTest {
         CarChunkMapper docMapper = mock(CarChunkMapper.class);
         VectorStoreService store = mock(VectorStoreService.class);
         FakeEmbeddingClient client = new FakeEmbeddingClient();
-        CarChunkService service = newService(modelMapper, groupMapper, versionMapper, cleanMapper,
-                docMapper, client);
+        CarChunkService service = newService(modelMapper, docMapper, client);
         setStore(service, store);
 
         CarChunkEntity doc = new CarChunkEntity();
@@ -137,22 +133,20 @@ class CarChunkTransactionTest {
         CarChunkMapper docMapper = mock(CarChunkMapper.class);
         VectorStoreService store = mock(VectorStoreService.class);
         FakeEmbeddingClient client = new FakeEmbeddingClient();
-        CarChunkService service = newService(modelMapper, groupMapper, versionMapper, cleanMapper,
-                docMapper, client);
+        CarChunkService service = newService(modelMapper, docMapper, client);
         setStore(service, store);
 
         CarModelEntity m = new CarModelEntity();
         m.setId(39L);
+        m.setCarRights("{\"content\":[\"终身质保\"]}");   // 11-30 P2：只剩权益块（RIGHTS）会切块
         when(modelMapper.selectById(39L)).thenReturn(m);
-        when(groupMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
-        when(versionMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
         when(docMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
 
         service.rebuildForModel(39L);   // self == null
 
         verify(docMapper).insert(any(CarChunkEntity.class));
         // 未回填 id → refId 为 null（降级直写场景）；modelId 来自实体
-        verify(store).upsert(eq("CAR"), isNull(), eq(39L), any(), any(), anyBoolean(),
+        verify(store).upsert(eq("CAR"), isNull(), eq(39L), eq("RIGHTS"), any(), anyBoolean(),
                 any(), anyString(), any());
     }
 }

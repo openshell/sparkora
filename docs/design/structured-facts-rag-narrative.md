@@ -255,6 +255,12 @@ interface KnowledgeGateway {
 
 迁移期策略：P0–P1 **双通道影子运行**（事实路径与旧 RAG 并行，记录差异），P2 再切主路径；旧 `car_chunk` 行与向量在 P2 按域清理（`VectorStoreService.deleteByRef`）。
 
+**实施状态（2026-11-30）**：
+- **P0 事实可用**：已完成（`be3e438`；之后补版本对齐修复 `8f5d476`/`911734d`、字典三层治理 `63d03a6`、推荐口径改为最高分 `f28b05e`、同步终态闸门 `4c513bc`）。
+- **P1 质量与生成接入**：对齐/合理性闸门 = 同步终态闸门（`SyncDataChecks`）+ 读侧 `nameValueMismatch` 拒绝推荐；覆盖率审计 = `/api/car/facts/models/{id}/coverage` + `/api/car/facts/dict/stats`；**FactCard 注入** = `CarFactService.factCard` → `VersionService`（主题分支 user prompt）+ `KnowledgeSearchTool`（锚定车型 FACT_CARD 命中）→ 简报/深度写作 fact_sheet；**断言校验** = `NumericClaimCheck` 版本正文数值回查（未收录 → `fact_risks` high；深度写作原有 C7 白名单回查不动）。P1 基本收口。
+- **P2 向量收缩**：已完成（`CarChunkService` 只切 `RIGHTS`；迁移 `V36` 清理 `vector_store` CAR 域 `PARAM_GROUP` 677 + `MODEL_INFO` 60 行与 `sparkora_car_chunk` 对应行；`CarRagService` 无核心车型块时权益块不再被 1/3 配额截断）。CAR 参数向量行归零，CAR 重嵌量从 ~1,012 块降到 ~275 块（-73%）。
+- **P3 Agent**：未开始（按 §10.3 暂不暴露 MCP）。
+
 ---
 
 ## 7. 指标

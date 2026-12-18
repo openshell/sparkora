@@ -69,3 +69,19 @@
 - 根因：`sort_order` 的语义是数据源 goodsParams「车型」行**列顺序**（清洗按列名对齐的兜底依据），与价格无关；详情页 `detail()` 与事实层都直接 `orderByAsc("sort_order")` 展示。存量行还停留在修复前的 attrs 顺序（`CLEAN_BACKFILL` 不重写版本表），两层原因叠加。
 - 修复：新增 `CarVersionOrder.BY_PRICE_ASC`（价格升序 → 无价格最后 → `sort_order` → `id`），`CarModelService.detail` 与 `CarFactService.versions()` 统一采用；`sort_order` 保留为源列顺序，展示不再依赖。详情页默认选中 = 最低价版本（`versions[0]`）。
 - 验证：59 → 140KM领先型(7.99万)/220KM超越型(9.09万)/220KM卓越型(10.09万)；61、24、11 均为价格升序；`rank` 推荐结论不变（59 仍推荐 220KM超越型 0.59 / +0.12 分·万元）。
+
+## P2 向量收缩 + P1 生成接入（2026-11-30 收尾）
+
+### P2：停写参数/车型信息向量块
+- `CarChunkService` 只切 `RIGHTS`（购车权益）；删除 MODEL_INFO / PARAM_GROUP 构造逻辑与不再需要的依赖（groupMapper/cleanMapper/versionMapper）；「参数切块只取第一个版本」的历史限制消失。
+- 迁移 `V36__car_vectors_p2_stop_param.sql`：物理删 `vector_store` CAR 域 `PARAM_GROUP`(677)/`MODEL_INFO`(60) 行；逻辑删 `sparkora_car_chunk` 对应行（保留历史）。
+- `CarRagService`：车型域只剩权益块（core 为空）时不再按 1/3 配额截断（统一检索 + `applyQuota` 两处）。
+- 预期：CAR 参数向量行归零，CAR 块 1,012 → 275（-73%）。
+
+### P1：事实卡注入生成链路 + 数值断言回查
+- `CarFactService.factCard(modelId)`：RANK 视角事实卡（版本一览/关键差异/评分/推荐）+ 车型名。
+- `VersionService`（主题分支）：锚定车型事实卡注入 user prompt【结构化事实卡】（16k 上限；仿写分支不注入）；字段注入可选，单测 `new` 时为 null 不注入。
+- `KnowledgeSearchTool.search`：锚定车型追加 `KB` 命中「车型·FACT_CARD」（snippet 8000 上限；RAG 无命中/低置信时也返回；字段注入可选）。
+- `NumericClaimCheck.unknown(content, reference)`（`com.sparkora.ai`，与深度写作 C7 同口径，年份 1900–2099 豁免）：版本正文数值回查，未收录 → `fact_risks` high（与 `DeepWriterService` C7 同形状）。
+- 单测：`NumericClaimCheckTest`（5）、`KnowledgeSearchToolTest.anchoredModelInjectsFactCardEvenWhenRagEmpty`；`CarChunkTransactionTest` 夹具改为 RIGHTS 权益车型。
+- 全量测试 1,488 全绿。

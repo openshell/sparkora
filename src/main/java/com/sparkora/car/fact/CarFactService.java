@@ -126,6 +126,28 @@ public class CarFactService {
         }
     }
 
+    /** 供生成链路注入的事实卡（车型名 + 渲染文本）；无数据时 text 为空。 */
+    public record FactCardText(String modelName, String text) {
+        public boolean ok() {
+            return text != null && !text.isBlank();
+        }
+    }
+
+    /**
+     * 车型事实卡文本（11-30 P1 生成链路注入）：RANK 视角的事实卡（版本一览 + 关键差异 + 性价比 + 推荐）。
+     * 确定性、无 IO 副作用；无版本/无清洗数据时返回空文本。
+     */
+    public FactCardText factCard(Long modelId) {
+        if (modelId == null) return new FactCardText("", "");
+        CarModelEntity m = modelMapper.selectById(modelId);
+        if (m == null) return new FactCardText("", "");
+        String name = m.getName() == null ? "" : m.getName();
+        FactAnswer a = answer(new FactModels.FactQuestion(
+                FactModels.QuestionType.RANK, modelId, List.of(), List.of()));
+        if (!a.ok() || a.text() == null || a.text().isBlank()) return new FactCardText(name, "");
+        return new FactCardText(name, a.text());
+    }
+
     // =====================================================================
     // 1) 解析与匹配
     // =====================================================================

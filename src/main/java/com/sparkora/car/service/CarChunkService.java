@@ -8,12 +8,8 @@ import com.sparkora.car.client.EmbeddingClient;
 import com.sparkora.domain.entity.CarChunkEntity;
 import com.sparkora.domain.entity.CarModelEntity;
 import com.sparkora.domain.entity.CarParamCleanEntity;
-import com.sparkora.domain.entity.CarParamGroupEntity;
 import com.sparkora.mapper.CarChunkMapper;
 import com.sparkora.mapper.CarModelMapper;
-import com.sparkora.mapper.CarParamCleanMapper;
-import com.sparkora.mapper.CarParamGroupMapper;
-import com.sparkora.mapper.CarVersionMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -28,22 +24,19 @@ import java.util.List;
 /**
  * 车型块切分 + 向量化服务。
  *
- * 切分粒度:仅 PARAM_GROUP(每参数分组一个块,供 RAG 检索)。
- * 另含 MODEL_INFO(车型基础信息)与 RIGHTS(购车权益)块,便于概览检索。
+ * <p>11-30 P2 起（11-30-car-vectors-p2）：**只保留叙述性块 RIGHTS（购车权益）**；
+ * 参数/价格/车型信息不再进向量库（PARAM_GROUP / MODEL_INFO 已停写并清理存量），
+ * 配置与性价比类事实改由结构化事实层（{@code CarFactService}）提供。
+ * 参数切块「只取第一个版本」的历史限制随之消失。
  *
- * 流程:先清旧块+向量,再按分组生成 chunk_text,逐个调 embedding 入库。
+ * <p>流程:先清旧块+向量,再按权益生成 chunk_text,逐个调 embedding 入库。
  * 网络 embedding 无事务;本地入库短事务(09-27 统一为 REQUIRES_NEW 自注入范式,见 rebuildForModel)。
- *
- * S6 重构:参数分组块基于清洗后数据(car_param_clean)生成,取值干净、类型化。
  */
 @Slf4j
 @Service
 public class CarChunkService {
 
     private final CarModelMapper modelMapper;
-    private final CarParamGroupMapper groupMapper;
-    private final CarParamCleanMapper cleanMapper;
-    private final CarVersionMapper versionMapper;
     private final CarChunkMapper chunkMapper;
     private final EmbeddingClient embeddingClient;
     private final EmbeddingBatchRunner batchRunner;
@@ -56,15 +49,10 @@ public class CarChunkService {
     @Autowired(required = false)
     private com.sparkora.ai.vector.VectorStoreService vectorStoreService;
 
-    public CarChunkService(CarModelMapper modelMapper, CarParamGroupMapper groupMapper,
-                         CarParamCleanMapper cleanMapper, CarVersionMapper versionMapper,
-                         CarChunkMapper chunkMapper,
-                         EmbeddingClient embeddingClient, EmbeddingBatchRunner batchRunner,
-                         ObjectMapper json) {
+    public CarChunkService(CarModelMapper modelMapper, CarChunkMapper chunkMapper,
+                           EmbeddingClient embeddingClient, EmbeddingBatchRunner batchRunner,
+                           ObjectMapper json) {
         this.modelMapper = modelMapper;
-        this.groupMapper = groupMapper;
-        this.cleanMapper = cleanMapper;
-        this.versionMapper = versionMapper;
         this.chunkMapper = chunkMapper;
         this.embeddingClient = embeddingClient;
         this.batchRunner = batchRunner;
@@ -74,9 +62,12 @@ public class CarChunkService {
     /**
      * 重建某车型的全部文档块 + 向量(10-21 安全两阶段:先全部 embedding,再原子替换)。
      *
+     * <p>11-30 P2：只保留叙述性块（RIGHTS 购车权益）；参数/车型信息块停写，
+     * 存量由迁移 V36 清理。无权益的车型会清空该车型旧块/向量并返回 0。
+     *
      * <p>旧实现「先删旧块/向量再 embedding」:embedding 失败会留下空库,静默丢块。现改为:
      * <ol>
-     *   <li>按当前参数/清洗构建新块列表(纯计算,无写库);</li>
+     *   <li>按当前权益构建新块列表(纯计算,无写库);</li>
      *   <li>全部 embedding 在事务外完成(并发 + 单块重试 1 次);</li>
      *   <li>任一块失败 → **不替换**旧块/向量,返回 failed 计数(调用方记 PARTIAL);</li>
      *   <li>全部成功 → {@link #replaceChunks} 在一个事务内删旧+插新。</li>
@@ -87,10 +78,7 @@ public class CarChunkService {
         CarModelEntity m = modelMapper.selectById(modelId);
         if (m == null) return new com.sparkora.ai.EmbedStats(0, 0, 0);
 
-        List<CarChunkEntity> chunks = new ArrayList<>();
-        chunks.add(buildModelInfoChunk(m));
-        chunks.addAll(buildRightsChunks(m));
-        chunks.addAll(buildParamGroupChunks(m));
+        List<CarChunkEntity> chunks = new ArrayList<>(buildRightsChunks(m));
         for (CarChunkEntity d : chunks) d.setModelName(m.getName());
         if (chunks.isEmpty()) {
             (self == null ? this : self).replaceChunks(modelId, List.of(), List.of());
@@ -184,29 +172,6 @@ public class CarChunkService {
         }
     }
 
-    /** 车型基础信息块。 */
-    private CarChunkEntity buildModelInfoChunk(CarModelEntity m) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("车型：").append(nv(m.getName())).append("\n");
-        sb.append("销售网络：").append(nv(m.getSalesNetwork())).append("\n");
-        sb.append("价格区间：").append(nv(m.getPriceRange())).append("\n");
-        if (m.getFeatures() != null) {
-            try {
-                JsonNode arr = json.readTree(m.getFeatures());
-                if (arr.isArray()) {
-                    sb.append("核心卖点：\n");
-                    for (JsonNode f : arr) sb.append("- ").append(f.asText()).append("\n");
-                }
-            } catch (Exception ignored) {}
-        }
-        CarChunkEntity d = new CarChunkEntity();
-        d.setModelId(m.getId());
-        d.setChunkType("MODEL_INFO");
-        d.setChunkText(sb.toString());
-        d.setSortOrder(0);
-        return d;
-    }
-
     /** 购车权益块(按条切)。 */
     private List<CarChunkEntity> buildRightsChunks(CarModelEntity m) {
         List<CarChunkEntity> out = new ArrayList<>();
@@ -228,54 +193,6 @@ public class CarChunkService {
                 }
             }
         } catch (Exception ignored) {}
-        return out;
-    }
-
-    /** 参数分组块(核心,仅 PARAM_GROUP 粒度;基于清洗后数据)。
-     *  S6b:块文本改用清洗值(「参数名:值+单位」,清洗缺失回退原始值),首行加车型全名——
-     *  消除跨动力版本(EV/DM-i)同名车系检索混淆(S6.2 P1 遗留),并让清洗价值传导到检索层。 */
-    private List<CarChunkEntity> buildParamGroupChunks(CarModelEntity m) {
-        Long modelId = m.getId();
-        List<CarChunkEntity> out = new ArrayList<>();
-        List<CarParamGroupEntity> groups = groupMapper.selectList(
-                new QueryWrapper<CarParamGroupEntity>().eq("model_id", modelId).orderByAsc("sort_order"));
-        // 取第一个版本的清洗数据(全局展示用)
-        Long firstVersionId = null;
-        List<com.sparkora.domain.entity.CarVersionEntity> versions = versionMapper.selectList(
-                new QueryWrapper<com.sparkora.domain.entity.CarVersionEntity>()
-                        .eq("model_id", modelId).orderByAsc("sort_order"));
-        if (!versions.isEmpty()) firstVersionId = versions.get(0).getId();
-        for (CarParamGroupEntity g : groups) {
-            // 取该分组下清洗后参数(第一个版本)
-            List<CarParamCleanEntity> cleans = cleanMapper.selectList(
-                    new QueryWrapper<CarParamCleanEntity>()
-                            .eq("model_id", modelId)
-                            .eq("version_id", firstVersionId)
-                            .inSql("param_id", "SELECT id FROM sparkora_car_param WHERE group_id = " + g.getId())
-                            .orderByAsc("id"));
-            if (cleans.isEmpty()) continue;
-            // S6.2:剔除"车型"表头行后仅剩不足 2 条有效参数的分组视为零信息表头块(如「XX参数表及配置表」),
-            // 跳过切块——这类块检索得分高(与主题名相似)但无任何参数值,会挤占 topK 配额
-            long meaningful = cleans.stream()
-                    .filter(c -> !"车型".equals(c.getParamKey()))
-                    .count();
-            if (meaningful < 2) continue;
-            StringBuilder sb = new StringBuilder();
-            sb.append("车型：").append(nv(m.getName())).append("\n");
-            sb.append("参数分组：").append(g.getGroupName()).append("\n");
-            for (CarParamCleanEntity c : cleans) {
-                String display = cleanDisplay(c);
-                if (display == null) continue;   // 清洗与原始值均缺失,跳过该行
-                sb.append(c.getParamKey()).append("：").append(display).append("\n");
-            }
-            CarChunkEntity d = new CarChunkEntity();
-            d.setModelId(modelId);
-            d.setGroupId(g.getId());
-            d.setChunkType("PARAM_GROUP");
-            d.setChunkText(sb.toString());
-            d.setSortOrder(g.getSortOrder() == null ? 0 : g.getSortOrder());
-            out.add(d);
-        }
         return out;
     }
 

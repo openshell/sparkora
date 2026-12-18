@@ -370,6 +370,7 @@ public class CarRagService {
             return new RagResult(RagStatus.LOW_CONFIDENCE, "", rawHit, maxScore);
         }
         // 统一配额选择:核心(PARAM_GROUP/MODEL_INFO)优先 + 权益类 ≤1/3 + KB/新闻独立配额
+        // 11-30 P2:参数/车型信息块停写后车型域只剩权益块(soft);没有核心车型块时不按 1/3 截断,否则权益检索只剩 1/3 配额
         List<UnifiedHit> coreCandidates = new ArrayList<>();
         List<UnifiedHit> softCandidates = new ArrayList<>();
         List<UnifiedHit> kbCandidates = new ArrayList<>();
@@ -409,7 +410,7 @@ public class CarRagService {
                 .filter(h -> "KB".equals(h.source())).limit(kbQuota).toList();
         List<UnifiedHit> newsSelected = newsCandidates.stream().limit(newsQuota).toList();
         List<UnifiedHit> sourceSelected = sourceCandidates.stream().limit(sourceQuota).toList();
-        int softCap = Math.max(1, carQuota / 3);
+        int softCap = carSelected.isEmpty() ? carQuota : Math.max(1, carQuota / 3);
         List<UnifiedHit> softSelected = softCandidates.stream().limit(Math.min(softCap, Math.max(0, carQuota - carSelected.size()))).toList();
         List<UnifiedHit> selected = new ArrayList<>(carSelected);
         selected.addAll(softSelected);
@@ -627,7 +628,8 @@ public class CarRagService {
         }
         core.sort((a, b) -> Double.compare(b.score(), a.score()));
         soft.sort((a, b) -> Double.compare(b.score(), a.score()));
-        int softCap = Math.max(1, totalQuota / 3);
+        // 11-30 P2：车型域只剩权益块时（core 为空）不再按 1/3 截断，避免权益检索被误限流
+        int softCap = core.isEmpty() ? totalQuota : Math.max(1, totalQuota / 3);
         List<TypedHit> out = new ArrayList<>(core.subList(0, Math.min(core.size(), totalQuota)));
         if (out.size() < totalQuota) {
             out.addAll(soft.subList(0, Math.min(soft.size(), Math.min(softCap, totalQuota - out.size()))));

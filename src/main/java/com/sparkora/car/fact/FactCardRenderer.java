@@ -63,7 +63,7 @@ public final class FactCardRenderer {
             sb.append("【性价比】\n");
             for (FactModels.TrimRank r : c.ranks()) {
                 sb.append("- 第").append(r.rank()).append("名 ").append(nvl(r.versionName()))
-                  .append("：综合分 ").append(fmt(r.score()));
+                  .append("：综合分 ").append(TrimScorer.fmtScore(r.score()));
                 if (r.marginalPer10k() != 0) {
                     sb.append("，边际 ").append(r.marginalPer10k() > 0 ? "+" : "")
                       .append(fmt(r.marginalPer10k())).append(" 分/万元");

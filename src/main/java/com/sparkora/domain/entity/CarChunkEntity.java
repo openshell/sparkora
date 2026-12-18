@@ -11,8 +11,7 @@ import java.time.LocalDateTime;
 
 /**
  * 车型块实体。对应 sparkora_car_chunk（E4 块语义重命名）。
- * RAG 检索单元;chunk_type: MODEL_INFO / PARAM_GROUP / RIGHTS / FEATURE。
- * 切分粒度:仅 PARAM_GROUP(每参数分组一个块)。
+ * RAG 检索单元;chunk_type: RIGHTS(11-30 P2 起唯一在写)/FEATURE;历史 PARAM_GROUP / MODEL_INFO 已停写并清理。
  */
 @Data
 @TableName("sparkora_car_chunk")

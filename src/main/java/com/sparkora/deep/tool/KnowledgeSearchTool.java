@@ -1,7 +1,9 @@
 package com.sparkora.deep.tool;
 
+import com.sparkora.car.fact.CarFactService;
 import com.sparkora.car.service.CarRagService;
 import com.sparkora.source.service.SourceCatalog;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -19,6 +21,10 @@ import java.util.List;
 public class KnowledgeSearchTool implements SearchTool {
 
     private final CarRagService ragService;
+
+    /** 结构化事实卡（11-30 P1）：字段注入可选，单测直接 new 时为 null（不产 FACT_CARD 命中）。 */
+    @Autowired(required = false)
+    private CarFactService factService;
 
     public KnowledgeSearchTool(CarRagService ragService) {
         this.ragService = ragService;
@@ -46,24 +52,44 @@ public class KnowledgeSearchTool implements SearchTool {
         try {
             CarRagService.RagResult r = ragService.retrieveForGeneration(query, maxResults,
                     anchors == null ? List.of() : anchors);
-            if (!r.ok()) return List.of();   // LOW_CONFIDENCE/FAILED/NO_KNOWLEDGE 与旧行为一致:空列表归 gaps
-            for (CarRagService.Citation c : r.citations()) {
-                // citations 与注入 prompt 的 context 同源,单条文本已截断 120 字符;snippet 展示足够
-                String title = citeTitle(c);
-                // F-R1:NEWS 域自建信源(用户采集源)按 SOURCE 输出;byd-news/非 NEWS 域保持 KB(零回归)
-                if (isUserSource(c)) {
-                    // 10-09 M:url/authorityTier 随 Citation 透传,使 F-R3 同 URL 去重 / F-R4 权威分档生效
-                    out.add(SearchHit.source(title, c.modelName(), c.docId(), c.chunkText(), c.score(),
-                            c.sourceType(), c.authorityTier(), SourceCatalog.crossCounted(c.sourceType()),
-                            c.url()));
-                } else {
-                    out.add(SearchHit.kb(title, c.modelName(), null, c.chunkText(), c.score()));
+            if (r.ok()) {
+                for (CarRagService.Citation c : r.citations()) {
+                    // citations 与注入 prompt 的 context 同源,单条文本已截断 120 字符;snippet 展示足够
+                    String title = citeTitle(c);
+                    // F-R1:NEWS 域自建信源(用户采集源)按 SOURCE 输出;byd-news/非 NEWS 域保持 KB(零回归)
+                    if (isUserSource(c)) {
+                        // 10-09 M:url/authorityTier 随 Citation 透传,使 F-R3 同 URL 去重 / F-R4 权威分档生效
+                        out.add(SearchHit.source(title, c.modelName(), c.docId(), c.chunkText(), c.score(),
+                                c.sourceType(), c.authorityTier(), SourceCatalog.crossCounted(c.sourceType()),
+                                c.url()));
+                    } else {
+                        out.add(SearchHit.kb(title, c.modelName(), null, c.chunkText(), c.score()));
+                    }
                 }
             }
         } catch (Exception ignored) {
-            return List.of();
+            // 检索异常仍继续尝试事实卡
         }
+        // 11-30 P1：锚定车型注入结构化事实卡（参数/价格/性价比权威数据；P2 停写参数向量后的唯一事实来源）
+        appendFactCards(out, anchors);
         return out;
+    }
+
+    /** 锚定车型的事实卡命中（type=KB，标题「车型·FACT_CARD」，分数 1.0）。 */
+    private void appendFactCards(List<SearchHit> out, List<Long> anchors) {
+        if (factService == null || anchors == null || anchors.isEmpty()) return;
+        for (Long id : anchors) {
+            if (id == null) continue;
+            try {
+                CarFactService.FactCardText card = factService.factCard(id);
+                if (card == null || !card.ok()) continue;
+                String name = card.modelName() == null || card.modelName().isBlank() ? ("车型" + id) : card.modelName();
+                String text = card.text().length() > 8000 ? card.text().substring(0, 8000) : card.text();
+                out.add(SearchHit.kb(name + "·FACT_CARD", name, id, text, 1.0));
+            } catch (Exception ignored) {
+                // 单台事实卡失败不影响检索整体
+            }
+        }
     }
 
     /**
